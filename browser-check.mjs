@@ -20,7 +20,13 @@ assert(await evaluate("document.querySelector('.qh-stamp').textContent.includes(
 assert(await evaluate("!!document.querySelector('.qh-blank-fields:not([open]) [data-field=notes]')"), 'empty dossier fields start collapsed');
 await evaluate('document.fonts.ready.then(()=>true)');
 await mkdir('previews', { recursive: true });
-await writeFile('previews/desktop.png', Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+async function captureSheet(name) {
+    const clip = await evaluate("{const r=document.querySelector('#qh-panel').getBoundingClientRect();const top=Math.max(0,r.top-42);({x:Math.max(0,r.left-4),y:top,width:r.width+8,height:r.bottom-top+5,scale:1})}");
+    await writeFile('previews/'+name+'.png',Buffer.from((await send('Page.captureScreenshot',{clip})).data,'base64'));
+}
+await click('[data-field="cycle.enabled"]');
+await captureSheet('desktop');
+await click('[data-field="cycle.enabled"]');
 await click('.qh-blank-fields summary');
 await value('[data-field="notes"]', '<script>alert(1)</script> заметка');
 await value('#qh-injury', 'Саднящий укус'); await click('[data-action="injury"]');
@@ -28,6 +34,9 @@ assert(await evaluate("document.querySelectorAll('[data-heal]').length===1"), 'i
 await click('[data-action="flip"]'); assert(await evaluate("!!document.querySelector('[data-zone=" + '"buttocks"' + "]')"), 'back silhouette');
 await click('[data-tab="cycle"]'); await click('[data-field="cycle.enabled"]'); await click('[data-action="pregnancy-manual"]'); await value('#qh-weeks', '8'); await click('[data-action="editor-save"]');
 assert(await evaluate("document.querySelector('.qh-content').textContent.includes('недель + 0')"), 'manual pregnancy');
+await click('[data-tab="pregnancy"]');
+assert(await evaluate("document.querySelector('.qh-chart .qh-phase-track [aria-current=step]').textContent.includes('1 триместр')"),'pregnancy sheet shows active trimester');
+await captureSheet('pregnancy');
 await click('[data-tab="illness"]');
 await click('[data-illness-action="start"]');
 await value('[data-treatment-note]', 'Лечение по сюжету');
@@ -50,7 +59,7 @@ await evaluate(`{const f=document.querySelector('[data-field=notes]'); f.value='
 assert(await evaluate("{const f=document.querySelector('[data-field=notes]');f.clientHeight>=f.scrollHeight && f.clientHeight>100}"), 'long mobile notes expand');
 await value('[data-field="notes"]', '<script>alert(1)</script> заметка');
 await click('[data-tab="dossier"]');
-await writeFile('previews/mobile.png', Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+await captureSheet('mobile');
 await send('Page.reload'); await pause(500); assert(await evaluate("document.querySelector('[data-field=" + '"notes"' + "]').value.includes('<script>')"), 'escaped notes persist after reload');
 assert(errors.length === 0, 'no browser exceptions: '+errors.join(';'));
 await click('[data-action="person-add"]');

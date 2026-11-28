@@ -43,7 +43,7 @@ function loadStory() {
         const legacy = settings.profiles?.[p.key] || (p.user && settings.profiles?.[`user:${c.name1}`]);
         record.base[p.key] = normalize(legacy || freshProfile());
         if (Array.isArray(settings.genomes[p.key])) record.base[p.key].genome = settings.genomes[p.key];
-        if (demo && !legacy && !p.user) { record.base[p.key].age = '28'; record.base[p.key].conditions = 'Мигрень после недосыпа.'; record.base[p.key].allergies = 'Пыльца берёзы'; record.base[p.key].rules = [ruleFrom('migraine', 'demo-migraine')]; }
+        if (demo && !legacy && !p.user) { record.base[p.key].sex = 'female'; record.base[p.key].age = '28'; record.base[p.key].conditions = 'Мигрень после недосыпа.'; record.base[p.key].allergies = 'Пыльца берёзы'; record.base[p.key].rules = [ruleFrom('migraine', 'demo-migraine')]; }
     }
     if (!people().some(p => p.key === target)) target = people()[0]?.key || '';
     for (const { key } of people()) {
