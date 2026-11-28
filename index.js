@@ -1,4 +1,4 @@
-import { freshProfile, normalize, ruleFrom, clone, clamp, replay, applyEvent, pregnancyAt, ageAt, summary, inheritedRisk, randomAt, GENETIC_TRAITS, FACTORS, ZONES } from './engine.js';
+import { familyTraits, drawGenome, freshProfile, normalize, ruleFrom, clone, clamp, replay, applyEvent, pregnancyAt, ageAt, summary, inheritedRisk, randomAt, GENETIC_TRAITS, FACTORS, ZONES } from './engine.js';
 import { sources, requestJSON, validateCandidates } from './integration.js';
 import { cardCandidates, generateTraits } from './core.js';
 import { view, connectionOptions } from './views.js';
@@ -19,7 +19,7 @@ function people() {
 const person = () => people().find(p => p.key === target);
 const current = () => world?.profiles[target];
 const names = () => Object.fromEntries(people().map(p => [p.key, p.name]));
-function messages() { const baseline = new Set(record?.baselineIds); return (ctx().chat || []).map((m, i) => ({ id: m.extra?.quietHealthId || `old-${i}`, text: m.mes || '', user: !!m.is_user, system: !!m.is_system, skip: baseline.has(m.extra?.quietHealthId) || !!m.is_system })); }
+function messages() { const participants=people(); const baseline = new Set(record?.baselineIds); return (ctx().chat || []).map((m, i) => ({ id: m.extra?.quietHealthId || `old-${i}`, speaker: participants.find(p => m.is_user ? p.user : !p.user && p.name === m.name)?.key, text: m.mes || '', user: !!m.is_user, system: !!m.is_system, skip: baseline.has(m.extra?.quietHealthId) || !!m.is_system })); }
 function saveChatLater() {
     clearTimeout(saveTimer); const c = ctx(), id = c.chatId;
     saveTimer = setTimeout(() => { if (ctx().chatId !== id) return; Promise.resolve(c.saveChat?.()).catch(e => notify(`Не удалось сохранить чат: ${e.message}`)); }, 600);
@@ -33,18 +33,31 @@ function loadStory() {
     const c = ctx(); if (!c?.chatMetadata) return false;
     assignIds(); record = c.chatMetadata[KEY];
     if (!record || record.version !== 2) record = c.chatMetadata[KEY] = { version: 2, seed: uid(), startDay: 0, base: {}, manual: [], baselineIds: (c.chat || []).map(m => m.extra.quietHealthId), options: { autoTime: true, autoEvents: true, ordinary: true, chronic: true, dangerous: false, fatal: false, intensity: 1 } };
-    record.options.manualIllness = true;
+    if (!record.autoHealth) {
+        record.autoHealth = true;
+        record.options.priorManualThrough = c.chat?.at(-1)?.extra?.quietHealthId;
+        record.options.manualIllness = false;
+    }
     if (!record.options.illnessSince && !record.options.legacyIllnessMessages) record.options.legacyIllnessMessages = messages().map(m => m.id);
     for (const p of people()) if (!Object.hasOwn(record.base, p.key)) {
         const legacy = settings.profiles?.[p.key] || (p.user && settings.profiles?.[`user:${c.name1}`]);
         record.base[p.key] = normalize(legacy || freshProfile());
+        if (Array.isArray(settings.genomes[p.key])) record.base[p.key].genome = settings.genomes[p.key];
         if (demo && !legacy && !p.user) { record.base[p.key].age = '28'; record.base[p.key].conditions = 'Мигрень после недосыпа.'; record.base[p.key].allergies = 'Пыльца берёзы'; record.base[p.key].rules = [ruleFrom('migraine', 'demo-migraine')]; }
     }
     if (!people().some(p => p.key === target)) target = people()[0]?.key || '';
+    for (const { key } of people()) {
+        record.healthStarted ||= {};
+        if (record.healthStarted[key]) continue;
+        const anchor = c.chat?.at(-1)?.extra?.quietHealthId || 'start';
+        record.manual.push({id: uid(), anchor, label: 'Автоматическое наблюдение', event:{type:'observe', who:key}});
+        if (Array.isArray(settings.genomes[key])) record.manual.push({id:uid(),anchor,label:'Сохранённая наследственность',event:{type:'genetics',who:key,genome:settings.genomes[key]}});
+        record.healthStarted[key] = true;
+    }
     recalc(); return true;
 }
 function recalc() {
-    world = replay(record, messages(), record.options);
+    world = replay(record, messages(), {...record.options, names: names()});
     for (const [key, profile] of Object.entries(world.profiles)) {
         if (Object.hasOwn(settings.genomes, key)) profile.genome = settings.genomes[key];
     }
@@ -69,14 +82,15 @@ function syncPrompt() {
     const visible = { ...world, profiles: Object.fromEntries(people().map(p => [p.key, world.profiles[p.key]]).filter(([, p]) => p)) };
     ctx().setExtensionPrompt?.(PROMPT, settings.enabled ? summary(visible, names(), settings.limit) : '', 1, 1, false, 0);
     const wounds = Object.fromEntries(Object.entries(visible.profiles).map(([key, p]) => [key, p.injuries.filter(i => !i.healed).slice(-10).map(({ id, zone, text }) => ({ id, zone, text: text.slice(0, 100) }))]));
-    const diagnoses = Object.fromEntries(Object.entries(visible.profiles).map(([key, p]) => [key, p.rules.map(({ id, name, active }) => ({ id, name, active }))]));
-    const instruction = (record.options.autoTime || record.options.autoEvents) ? `Health journal: current absolute story day=${world.day.toFixed(3)}. At the END of your normal reply add one HTML comment <!--QH:{"v":2,"day":${world.day},"timeQuote":"","events":[]}-->. day is absolute, may be fractional (1 hour=1/24 day), never add a user timeskip twice. ${record.options.autoTime ? 'Keep elapsed day unchanged in continuous dialogue. Advance only on an explicit elapsed interval or transition such as next morning. timeQuote must copy the exact words establishing that transition from this exchange. The supplied elapsed day already includes standalone user time skips.' : 'Keep day unchanged.'} Character keys: ${JSON.stringify(names())}. ${record.options.autoEvents ? 'Read the latest user RP turn and your reply as one scene. Always record each newly established physical injury once, including injuries stated only by the user. Attribute it to the injured character, not the actor. Do not invent injuries, duplicate existing wounds, or record guesses, threats, memories or negations. Event examples: {"type":"injury","who":"key","zone":"head|chest|abdomen|back|buttocks|leftArm|rightArm|leftLeg|rightLeg","text":"short Russian description","quote":"short exact quote from the scene","severity":"mild|medium|severe","duration":5}; {"type":"factor","who":"key","factor":"stress|sleepLoss|exertion|allergen|infection|rest","days":1}; {"type":"exposure","who":"key","unprotected":true,"conceptionPossible":true} only for explicitly established conception-capable unprotected intercourse between adults. For an explicitly healed wound use {"type":"healed","who":"key","injury":"existing wound id"}. Record health already established in the RP; never invent diagnoses from symptoms. If the RP explicitly says someone fell ill but gives no name, use kind custom and name Недомогание. For an illness explicitly established in the scene, actual treatment (including seeking care), or explicit recovery use {"type":"condition","action":"start|treat|recover","who":"key","kind":"cold|stomach|allergy|asthma|migraine|custom","name":"illness name in Russian","rule":"existing id if known","quote":"exact evidence"}. Link treatment to the illness being treated. If a character is explicitly receiving care for an unnamed current illness, use its existing id when unambiguous. Do not infer a cause from a symptom. Skip ambiguous attribution, planned care, and mere purchases. For newly stated enduring health facts use {"type":"fact","field":"allergies|intolerances|conditions","who":"key","text":"short Russian fact","quote":"exact evidence"}. Sort events chronologically; optional at = absolute elapsed day when an event occurs before the end of a time skip. Existing illnesses: ' + JSON.stringify(diagnoses) + '. Active wounds: ' + JSON.stringify(wounds) : 'Keep events empty.'}` : '';
+    const diagnoses = Object.fromEntries(Object.entries(visible.profiles).map(([key, p]) => [key, p.rules.filter(r => r.active || !r.id.startsWith('auto-')).map(({ id, name, active }) => ({ id, name, active }))]));
+    const instruction = (record.options.autoTime || record.options.autoEvents) ? `Health journal: current absolute story day=${world.day.toFixed(3)}. At the END of your normal reply add one HTML comment <!--QH:{"v":2,"day":${world.day},"timeQuote":"","events":[]}-->. day is absolute, may be fractional (1 hour=1/24 day), never add a user timeskip twice. ${record.options.autoTime ? 'Keep elapsed day unchanged in continuous dialogue. Advance only on an explicit elapsed interval or transition such as next morning. timeQuote must copy the exact words establishing that transition from this exchange. The supplied elapsed day already includes standalone user time skips.' : 'Keep day unchanged.'} Character keys: ${JSON.stringify(names())}. ${record.options.autoEvents ? 'Read the latest user RP turn and your reply as one scene. Record current wellbeing, emotions and explicitly measured temperature as {"type":"status","field":"physical|mental|temperature","who":"key","text":"short Russian moodlet or measurement"}. A calm or recovered state replaces the previous mood. For explicitly confirmed pregnancy with a stated gestational age or its actual end use {"type":"gestation","who":"key","action":"confirmed|ended","weeks":12}. Record confirmed prenatal findings as {"type":"fetal","who":"pregnant character key","text":"finding in Russian"}. Always record each newly established physical injury once, including injuries stated only by the user. Attribute it to the injured character, not the actor. Do not invent injuries, duplicate existing wounds, or record guesses, threats, memories or negations. Event examples: {"type":"injury","who":"key","zone":"head|chest|abdomen|back|buttocks|leftArm|rightArm|leftLeg|rightLeg","text":"short Russian description","severity":"mild|medium|severe","duration":5}; {"type":"factor","who":"key","factor":"stress|sleepLoss|exertion|allergen|infection|rest","days":1}; {"type":"exposure","who":"key","unprotected":true,"conceptionPossible":true,"parent":"other biological parent key when explicit"} only for explicitly established conception-capable unprotected intercourse between adults. For an explicitly healed wound use {"type":"healed","who":"key","injury":"existing wound id"}. Record health already established in the RP; never invent diagnoses from symptoms. If the RP explicitly says someone fell ill but gives no name, use kind custom and name Недомогание. For an illness explicitly established in the scene, actual treatment (including seeking care), or explicit recovery use {"type":"condition","action":"start|treat|recover","who":"key","kind":"cold|stomach|allergy|asthma|migraine|custom","name":"illness name in Russian","rule":"existing id if known"}. Link treatment to the illness being treated. If a character is explicitly receiving care for an unnamed current illness, use its existing id when unambiguous. Do not infer a cause from a symptom. Skip ambiguous attribution, planned care, and mere purchases. For newly stated enduring health facts use {"type":"fact","field":"allergies|intolerances|conditions","who":"key","text":"short Russian fact"}. Sort events chronologically; optional at = absolute elapsed day when an event occurs before the end of a time skip. Existing illnesses: ' + JSON.stringify(diagnoses) + '. Active wounds: ' + JSON.stringify(wounds) : 'Keep events empty.'}` : '';
     ctx().setExtensionPrompt?.(CLOCK, instruction, 1, 0, false, 0);
 }
 function render() {
     if (!panel || !world) return;
     const scroll = panel.querySelector('.qh-content')?.scrollTop || 0;
     const shellScroll = panel.querySelector('.qh-shell')?.scrollTop || 0;
+    if (tab === 'pregnancy' && !(current()?.pregnancy.active || current()?.pregnancy.enabled || current()?.cycle.enabled)) tab='dossier';
     const geneticsOpen = panel.querySelector('.qh-genetics')?.open;
     const blanksOpen = panel.querySelector('.qh-blank-fields')?.open;
     const cycleOpen = panel.querySelector('.qh-cycle-strip')?.open;
@@ -92,7 +106,7 @@ function render() {
     if (cycleOpen && panel.querySelector('.qh-cycle-strip')) panel.querySelector('.qh-cycle-strip').open = true;
     panel.querySelectorAll('textarea').forEach(fitText);
     if (injuryOpen && panel.querySelector('.qh-injury-form')) panel.querySelector('.qh-injury-form').open = true;
-    if (busy) panel.querySelectorAll('[data-action="ai-scan"],[data-action="ai-genetics"],[data-action="sources"],[data-action="scan-rp"]').forEach(el => el.disabled = true);
+    if (busy) panel.querySelectorAll('[data-action="fill"],[data-action="ai-scan"],[data-action="ai-genetics"],[data-action="sources"],[data-action="scan-rp"]').forEach(el => el.disabled = true);
 }
 function fitText(field) {
     if (!field.getClientRects().length) return;
@@ -102,6 +116,46 @@ function fitText(field) {
     field.style.height = `${field.scrollHeight + border}px`;
 }
 function notify(text) { notice = text; const el = panel?.querySelector('.qh-status'); if (el) el.textContent = text; }
+async function fillProfile() {
+    if (busy) return;
+    const owner = target, story = record, subject = person(), meta = {};
+    const card = subject?.card || {description:subject?.user ? ctx().powerUserSettings?.persona_description || ctx().extensionSettings?.persona_description : ''};
+    busy = true; notify('Читаю карточку и лорбук…'); render();
+    try {
+        const list = await sources(ctx(), card, bookChoice ? [bookChoice] : []);
+        if (!list.length) throw Error('В карточке и связанных источниках нет текста.');
+        const items = [], batches = []; let batch = [], size = 0;
+        for (const source of list) {
+            for (let start = 0; start < source.text.length; start += settings.sourceLimit) {
+                const part = {...source, text:source.text.slice(start,start+settings.sourceLimit)};
+                if (batch.length && size+part.text.length > settings.sourceLimit) { batches.push(batch); batch=[]; size=0; }
+                batch.push(part); size+=part.text.length;
+            }
+        }
+        if (batch.length) batches.push(batch);
+        for (const group of batches) {
+            if (owner !== target || story !== record) return;
+            const result = await requestJSON(ctx(), settings.connection, 'Извлеки только явно указанные факты о выбранном персонаже. Верни {"items":[{"field":"conditions|allergies|intolerances|family|notes","text":"один краткий факт по-русски","source":"точный id источника","rule":"migraine|asthma|allergy|dermatitis|panic или пусто"}]}. family только для прямо названных наследственных особенностей, склонностей и черт внешности. Не выводи наследственность из одиночного диагноза. Пропускай отрицания и гипотезы. Дополнительно верни age числом и menstruates, canConceive как boolean только если прямо указаны. Не угадывай по имени или полу.', {character:subject.name,sources:group});
+            items.push(...validateCandidates(result,group).filter(x=>group.some(src=>src.label===x.source)));
+            if (Number.isInteger(result.age) && result.age >= 0 && result.age < 10000) meta.age = String(result.age);
+            if (typeof result.menstruates === 'boolean') meta.cycle = result.menstruates;
+            if (typeof result.canConceive === 'boolean') meta.pregnancy = result.canConceive;
+            settings.requests = (settings.requests || 0) + 1;
+        }
+        if (owner !== target || story !== record) return;
+        const p = current(), update = {}, rules = clone(p.rules);
+        for (const item of items) {
+            const lines = (update[item.field] ?? p[item.field]).split('\n').filter(Boolean);
+            if (!lines.includes(item.text)) update[item.field] = [...lines,item.text].join('\n').slice(0,4000);
+            if (item.rule && !rules.some(r=>r.kind === item.rule) && rules.length < 30) rules.push(ruleFrom(item.rule,uid()));
+        }
+        if (rules.length !== p.rules.length) update.rules = rules;
+        if (meta.age && !p.age) Object.assign(update,{age:meta.age,ageDay:world.day});
+        for (const k of ['cycle','pregnancy']) if (k in meta) update[k] = {...p[k],enabled:meta[k]};
+        if (Object.keys(update).length) patch(update,'Заполнение из карточки и лорбука');
+        notify(Object.keys(update).length ? 'Медицинские сведения сохранены.' : 'Новых медицинских сведений не найдено.');
+    } finally {busy=false; render();}
+}
 async function ai(generated) {
     if (busy) return;
     const owner = target, story = record, selected = sourceList.filter((_, i) => chosenSources.has(i));
@@ -166,7 +220,7 @@ async function click(e) {
     const el = e.target.closest('button,[data-zone]'); if (!el) return;
     try {
         if (el.dataset.tab) { tab = el.dataset.tab; notice = ''; editor = null; render(); panel.querySelector('.qh-content').scrollTop = 0; panel.querySelector('.qh-shell').scrollTop = 0; return; }
-        if (el.dataset.person) { target = el.dataset.person; sourceList = []; proposals = []; editor = null; notice = ''; render(); return; }
+        if (el.dataset.person) { tab = 'dossier'; target = el.dataset.person; sourceList = []; proposals = []; editor = null; notice = ''; render(); return; }
         if (el.dataset.zone) { zone = el.dataset.zone; render(); const form = panel.querySelector('.qh-injury-form'); if (form) form.open = true; return; }
         if (el.dataset.theme) { settings.theme = el.dataset.theme; settings.accent = ''; save(); render(); return; }
         if (el.dataset.connectionId !== undefined) {
@@ -198,22 +252,20 @@ async function click(e) {
         if (el.dataset.acceptRule !== undefined) { const item = proposals[Number(el.dataset.acceptRule)]; if (p.rules.length >= 30) throw new Error('Лимит 30 правил.'); editor = { kind: 'rule', value: ruleFrom(item.rule, uid()), isNew: true }; }
         switch (el.dataset.action) {
             case 'scan-rp': await scanRoleplay(); return;
+            case 'fill': await fillProfile(); return;
             case 'genome': {
                 if (p.genome !== null) break;
-                const custom = (panel.querySelector('#qh-genetic-traits')?.value || '').split('\n').map(line => line.trim()).filter(Boolean).slice(0, 12).map(line => `custom:${line.slice(0, 100)}`);
+                const custom = [...familyTraits(p), ...(panel.querySelector('#qh-genetic-traits')?.value || '').split('\n').map(line => line.trim()).filter(Boolean).slice(0, 12).map(line => `custom:${line.slice(0, 100)}`)];
                 const first = panel.querySelector('#qh-parent-first')?.value || '';
                 const second = panel.querySelector('#qh-parent-second')?.value || '';
                 if ((first || second) && (!first || !second || first === second)) throw new Error('Выберите двух разных родителей.');
-                const parents = [first, second].filter(Boolean).map(key => world.profiles[key]?.genome);
-                if (parents.length && custom.length) throw new Error('Для наследования используются черты родителей. Очистите поле своих черт или снимите выбор родителей.');
+                const parents = [first, second].filter(Boolean).map(key => familyTraits(world.profiles[key]));
+                if (parents.length && panel.querySelector('#qh-genetic-traits')?.value.trim()) throw new Error('Для наследования используются черты родителей. Очистите поле своих черт или снимите выбор родителей.');
                 if (parents.some(genome => !Array.isArray(genome))) throw new Error('Сначала создайте игровые профили обоих родителей.');
                 const seed = uid();
-                const keys = [...new Set(parents.length ? parents.flat() : [...Object.keys(GENETIC_TRAITS), ...custom])];
-                settings.genomes[target] = keys.filter(key => {
-                    const copies = parents.filter(genome => genome.includes(key)).length;
-                    const chance = parents.length ? [0, .5, .75][copies] : .25;
-                    return randomAt(`${seed}:${key}`) < chance;
-                });
+                settings.genomes[target] = drawGenome(seed, parents, custom);
+                addOperation({type:'genetics',who:target,genome:settings.genomes[target]}, 'Генетический профиль');
+                notify('Генетический профиль сохранён.');
                 recalc(); save(); break;
             }
             case 'person-add': editor = { kind: 'person', name: '', age: '' }; break;
@@ -228,15 +280,15 @@ async function click(e) {
             case 'advance': { const days = clamp(panel.querySelector('[data-draft="advance"]').value, .01, 3650, 1); addOperation({ type: 'time', day: world.day + days }, `Прошло ${days} дней`); break; }
             case 'undo': { const last = record.manual.findLast(o => !o.disabled); if (last) { last.disabled = true; recalc(); save(); } break; }
             case 'pregnancy-manual': { if (!(ageAt(p, world.day) >= 18)) throw new Error('Укажите взрослый возраст персонажа.'); const g = pregnancyAt(p, world.day); editor = { kind: 'pregnancy', weeks: g?.week ?? 4, days: g?.remainder || 0 }; break; }
-            case 'pregnancy-end': if (confirm('Убрать беременность из текущего состояния? Запись можно отменить в журнале.')) patch({ pregnancy: { ...p.pregnancy, active: false, known: false } }, 'Завершена беременность вручную'); break;
+            case 'pregnancy-end': if (confirm('Убрать беременность из текущего состояния? Запись можно отменить в журнале.')) patch({ lastChildGenome:p.pregnancy.childGenome, pregnancy: { ...p.pregnancy, active: false, known: false, findings: '', parent: '', childGenome: null } }, 'Завершена беременность вручную'); break;
             case 'exposure': if (!p.cycle.enabled || !p.pregnancy.enabled || !(ageAt(p, world.day) >= 18)) throw new Error('Включите цикл и игровой шанс; укажите взрослый возраст.'); else if (confirm('Учесть новый незащищённый эпизод с возможностью зачатия? Один эпизод добавляйте только один раз.')) addOperation({ type: 'exposure', who: target, id: uid(), unprotected: true, conceptionPossible: true }, 'Репродуктивный эпизод'); break;
-            case 'template': { const base = normalize(p); base.injuries = []; base.factors = {}; base.age = p.age === '' ? '' : String(ageAt(p, world.day)); base.ageDay = 0; base.pregnancy.active = false; base.pregnancy.known = false; base.exposureIds = []; base.cycle.startDay = 0; base.rules.forEach(r => { r.active = false; r.hazard = 0; r.episode = 0; r.recovered = 0; r.treatmentDay = -1; r.rollDay = -1; r.complicated = false; }); settings.profiles[target] = base; save(); notify('Постоянная база сохранена для новых чатов.'); break; }
+            case 'template': { const base = normalize(p); base.injuries = []; base.factors = {}; base.age = p.age === '' ? '' : String(ageAt(p, world.day)); base.ageDay = 0; base.lastChildGenome = null; base.observations = {}; base.pregnancy.findings = ''; base.pregnancy.parent = ''; base.pregnancy.childGenome = null; base.pregnancy.active = false; base.pregnancy.known = false; base.exposureIds = []; base.cycle.startDay = 0; base.rules.forEach(r => { r.active = false; r.hazard = 0; r.episode = 0; r.recovered = 0; r.treatmentDay = -1; r.rollDay = -1; r.complicated = false; }); settings.profiles[target] = base; save(); notify('Постоянная база сохранена для новых чатов.'); break; }
             case 'sources': { const owner = target, story = record; busy = true; render(); try { const list = await sources(ctx(), person()?.card, bookChoice ? [bookChoice] : []); if (owner === target && story === record) { sourceList = list; chosenSources = new Set(list.map((_, i) => i)); proposals = []; candidatesOwner = owner; notify(`Источников: ${list.length}. Исключите записи о других персонажах.`); } } finally { busy = false; } break; }
             case 'ai-scan': await ai(false); return;
             case 'ai-genetics': await ai(true); return;
             case 'local-scan': proposals = sourceList.filter((_, i) => chosenSources.has(i)).flatMap(s => cardCandidates({ description: s.text }).map(text => ({ text, field: 'notes', source: s.label }))); candidatesOwner = target; notify(`Найдено ${proposals.length} фрагментов. Локальный поиск не понимает отрицания.`); break;
             case 'local-genetics': proposals = generateTraits().split('\n').map(text => ({ text, field: 'traits', source: 'Случайная мягкая черта · вымысел' })); candidatesOwner = target; break;
-            case 'reset-look': settings.theme = 'botanical'; settings.accent = ''; settings.fontSize = 14; settings.density = 'compact'; settings.position = null; positionLaunch(); save(); break;
+            case 'reset-look': settings.theme = 'rose'; settings.accent = ''; settings.fontSize = 14; settings.density = 'compact'; settings.position = null; positionLaunch(); save(); break;
             case 'export': { const url = URL.createObjectURL(new Blob([JSON.stringify({ version: 2, name: person()?.name, day: world.day, profile: p }, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = 'health-profile.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); break; }
             case 'import': panel.querySelector('#qh-file').click(); return;
         }
@@ -250,7 +302,10 @@ function saveEditor() {
         if (!name) throw new Error('Укажите имя.');
         record.customPeople ||= [];
         if (editor.key) { record.customPeople.find(x => x.key === editor.key).name = name; patch({ age, ageDay: world.day }, 'Изменена RP-персона'); }
-        else { if (record.customPeople.length >= 30) throw new Error('Можно добавить до 30 RP-персон.'); const key = `rp:${uid()}`; record.customPeople.push({ key, name }); record.base[key] = normalize({ age, ageDay: world.day }); target = key; recalc(); save(); }
+        else { if (record.customPeople.length >= 30) throw new Error('Можно добавить до 30 RP-персон.'); const key = `rp:${uid()}`; const parent = panel.querySelector('#qh-birth-profile')?.value;
+            const inherited = world.profiles[parent]?.pregnancy.childGenome ?? world.profiles[parent]?.lastChildGenome;
+            if (Array.isArray(inherited)) settings.genomes[key] = clone(inherited);
+            record.customPeople.push({ key, name }); record.base[key] = normalize({ age, ageDay: world.day }); target = key; tab = 'dossier'; loadStory(); save(); }
         editor = null; return;
     }
     if (editor.kind === 'pregnancy') { const days = clamp(value('#qh-weeks'), 0, 49) * 7 + clamp(value('#qh-extra-days'), 0, 6); patch({ pregnancy: { ...p.pregnancy, active: true, gestationDays: days, atDay: world.day } }, 'Беременность указана вручную'); }
@@ -272,7 +327,13 @@ function editField(el) {
 async function change(e) {
     const el = e.target;
     try {
-        if (el.id === 'qh-person') { target = el.value; sourceList = []; proposals = []; editor = null; notice = ''; }
+        if (el.id === 'qh-other-parent') {
+            const p = current(), other = world.profiles[el.value];
+            if (el.value && other && el.value !== target && p.pregnancy.active) {
+                const seed = [record.seed,target,p.pregnancy.atDay,p.pregnancy.gestationDays,el.value].join(':');
+                patch({pregnancy:{...p.pregnancy, parent:el.value, childGenome:drawGenome(seed,[familyTraits(p),familyTraits(other)])}}, 'Наследственность ребёнка');
+            }
+        } else if (el.id === 'qh-person') { tab = 'dossier'; target = el.value; sourceList = []; proposals = []; editor = null; notice = ''; }
         else if (el.id === 'qh-zone') { zone = el.value; return; }
         else if (el.id === 'qh-book') { bookChoice = el.value; return; }
         else if (el.dataset.source !== undefined) { const i = Number(el.dataset.source); if (el.checked) chosenSources.add(i); else chosenSources.delete(i); return; }
@@ -287,6 +348,7 @@ async function change(e) {
             if (owner !== target || story !== record) throw new Error('Досье изменилось во время чтения файла.');
             if (!confirm(`Заменить состояние «${person()?.name}»? Отменить можно в журнале.`)) return;
             const p = normalize(data.profile), delta = world.day - (Number(data.day) || 0);
+            for (const obs of Object.values(p.observations)) obs.day += delta;
             p.ageDay += delta; p.cycle.startDay += delta; p.pregnancy.atDay += delta; p.injuries.forEach(i => i.start += delta); p.rules.forEach(r => { r.onset += delta; if (r.until !== null) r.until += delta; r.recovered += delta; }); for (const k of Object.keys(p.factors)) p.factors[k] += delta;
             patch(p, 'Импортировано досье'); notify('Импортировано.');
         } else return;
@@ -331,7 +393,8 @@ async function init() {
     if (!ctx()?.extensionSettings || document.getElementById('qh-panel')) return;
     if (!demo) { try { scriptModule = await import('../../../../script.js'); } catch { /* Fallback to persona name on older versions. */ } }
     settings = ctx().extensionSettings[KEY] ||= {};
-    for (const [k, v] of Object.entries({ profiles: {}, genomes: {}, theme: 'botanical', accent: '', fontSize: 14, density: 'compact', connection: '', enabled: false, limit: 1400, sourceLimit: 12000, position: null })) if (settings[k] === undefined) settings[k] = v;
+    for (const [k, v] of Object.entries({ profiles: {}, genomes: {}, theme: 'rose', accent: '', fontSize: 14, density: 'compact', connection: '', enabled: true, limit: 1400, sourceLimit: 12000, position: null })) if (settings[k] === undefined) settings[k] = v;
+    if (!settings.roseRevision) { if (settings.theme === 'botanical') settings.theme = 'rose'; settings.roseRevision = true; }
     if (!loadStory()) return;
     panel = document.createElement('section'); panel.id = 'qh-panel'; panel.hidden = true; panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Досье здоровья'); document.body.append(panel);
     panel.addEventListener('click', click); panel.addEventListener('change', change);

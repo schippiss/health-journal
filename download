@@ -1,0 +1,5 @@
+node_modules/
+*.log
+*.private.md
+AGENTS.md
+.DS_Store

@@ -3,34 +3,14 @@
 @import url('./paper.css');
 
 #qh-panel input[type="checkbox"] {
-    appearance: none !important;
-    -webkit-appearance: none !important;
-    position: relative !important;
-    opacity: 1 !important;
-    display: inline-grid !important;
-    vertical-align: middle;
-    place-content: center;
-    width: 18px;
-    height: 18px;
-    margin: 0;
-    padding: 0;
-    border: 1px solid var(--qh-muted);
-    border-radius: 3px;
-    background: var(--qh-input);
+    all: revert !important;
+    appearance: auto !important;
+    accent-color: var(--qh-accent) !important;
+    width: 19px !important; height: 19px !important;
+    flex: 0 0 19px !important; margin: 0 8px 0 0 !important;
 }
-#qh-panel input[type="checkbox"]:checked {
-    background: var(--qh-accent);
-    border-color: var(--qh-accent);
-}
-#qh-panel input[type="checkbox"]:checked::before {
-    content: "";
-    width: 5px;
-    height: 9px;
-    border: solid white;
-    filter: drop-shadow(0 0 1px #151915);
-    border-width: 0 2px 2px 0;
-    transform: translateY(-1px) rotate(45deg);
-}
+#qh-panel input[type="checkbox"]::before, #qh-panel input[type="checkbox"]::after { content: none !important; }
+#qh-panel .qh-check { display:flex; align-items:center; min-height:44px; }
 #qh-panel textarea,
 #qh-panel .qh-line-field textarea {
     box-sizing: border-box;
@@ -122,3 +102,28 @@
     #qh-panel .qh-body > .qh-injury-form { grid-column: 2; grid-row: 3 / 6; min-width: 0; }
     #qh-panel .qh-body > small { grid-column: 1 / -1; grid-row: 6; }
 }
+
+#qh-panel[data-theme=rose] { --qh-board:#dfc9cf; --qh-paper:#f5e9ec; --qh-bg:#f5e9ec; --qh-card:#f3e0e6; --qh-input:#fff8fa; --qh-ink:#44333c; --qh-muted:#705660; --qh-line:#d4bac3; --qh-pen:#78465d; --qh-accent:#934c6a; }
+#qh-panel[data-theme=rose] .qh-shell { background:var(--qh-paper); border:1px solid var(--qh-line); border-radius:14px; box-shadow:2px 4px 0 var(--qh-board),0 14px 50px #37212b40; }
+#qh-panel[data-theme=rose] .qh-clip, #qh-panel[data-theme=rose] .qh-brand .qh-eyebrow { display:none; }
+#qh-panel[data-theme=rose] .qh-name-tabs button { background:#ead8de; color:var(--qh-ink); }
+#qh-panel .qh-leaves { display:flex; gap:5px; border-bottom:1px solid var(--qh-line); padding-bottom:0; }
+#qh-panel .qh-leaves button { min-height:40px; border-radius:10px 10px 0 0; border:1px solid var(--qh-line); background:var(--qh-card); }
+#qh-panel .qh-leaves button[aria-current=page] { background:var(--qh-paper); border-bottom-color:var(--qh-paper); color:var(--qh-pen); }
+#qh-panel .qh-leaves button:last-child { margin-inline-start:auto; min-width:44px; }
+#qh-panel .qh-now, #qh-panel .qh-development { margin:12px 0; padding:14px; border-radius:12px; background:var(--qh-card); }
+#qh-panel .qh-observations { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr)); gap:6px; }
+#qh-panel .qh-observations > div { display:grid; align-content:start; gap:4px; padding:8px; background:var(--qh-paper); border-radius:8px; overflow-wrap:anywhere; }
+#qh-panel .qh-mood { display:inline-block; border:1px solid var(--qh-line); border-radius:20px; padding:4px 9px; margin:6px 4px 0 0; }
+#qh-panel .qh-development { display:flex; align-items:center; gap:12px; }
+#qh-panel .qh-development img { width:32%; max-width:160px; border-radius:10px; }
+#qh-panel .qh-main-actions button,#qh-panel select { min-height:44px; max-width:100%; }
+#qh-panel [data-setting=connection], #qh-panel #qh-person { width:100%; font-size:16px; }
+#qh-panel .qh-mobile-people { display:none; }
+@media(max-width:640px){#qh-panel .qh-name-tabs { display:none; } #qh-panel .qh-mobile-people { display:flex; gap:4px; padding:4px 8px; align-items:center; } #qh-panel .qh-mobile-people select { min-width:0; } #qh-panel .qh-main-actions button { flex:1 1 135px; } }
+
+#qh-panel .qh-preg-layout {display:grid;grid-template-columns:minmax(90px,24%) minmax(0,1fr);gap:14px;}
+#qh-panel .qh-preg-layout aside img {width:100%;border-radius:10px;}
+@media(max-width:640px){#qh-panel .qh-preg-layout {display:block;} #qh-panel .qh-preg-layout aside {float:right;width:58px;margin:0 8px 3px;} #qh-panel .qh-preg-layout .qh-observations {clear:both;} }
+
+#qh-panel .qh-phases { display:flex; flex-wrap:wrap; gap:4px; } #qh-panel .qh-phases span { padding:5px 8px; border-top:3px solid var(--qh-line); } #qh-panel .qh-phases .current { border-color:var(--qh-accent); font-weight:bold; }
