@@ -59,9 +59,9 @@ test('injury persists then heals, severe injuries require manual resolution', ()
 });
 test('pregnancy requires adult enabled profile and qualifying event; onset has no instant symptoms', () => {
     const w = world(), p = w.profiles.alex; p.age = '25'; p.cycle.enabled = true; p.cycle.startDay = -14; p.pregnancy.enabled = true; p.pregnancy.chance = 1;
-    const e = { type: 'exposure', who: 'alex', id: 'once', unprotected: true, conceptionPossible: true };
+    const e = { type: 'exposure', who: 'alex', id: 'once', completed:true, semenExposure:true, unprotected: true, conceptionPossible: true };
     applyEvent(w, { ...e, unprotected: false }); assert.equal(p.pregnancy.active, false);
-    applyEvent(w, e); assert.equal(p.pregnancy.active, true); assert.equal(pregnancyAt(p, 0).symptomsPossible, false);
+    applyEvent(w, e); assert.equal(p.pregnancy.active, false); assert.ok(p.pregnancy.pending); advance(w,8); assert.equal(p.pregnancy.active, true); assert.equal(pregnancyAt(p, 0).symptomsPossible, false);
     assert.equal(summary(w, { alex: 'Алекс' }).includes('Беременность'), false);
     assert.equal(pregnancyAt(p, 20).symptomsPossible, true);
     const before = clone(p); applyEvent(w, e); assert.deepEqual(p, before);
@@ -181,5 +181,5 @@ test('prenatal findings and carrier inheritance survive replay', () => {
     assert.equal(pregnancyAt(p,0).week,12); assert.equal(cycleAt(p,0),null); assert.equal(p.pregnancy.findings,'Особенность на УЗИ');
     const results=Array.from({length:1000},(_,i)=>drawGenome(String(i),[['carrier'],['carrier']]));
     for (const [key,low,high] of [['carrier',400,600],['expressed',170,330]]) {const n=results.filter(g=>g.includes(key)).length;assert.ok(n>low && n<high);}
-    assert.deepEqual(familyTraits(normalize({family:'Веснушки'})),['custom:Веснушки']);
+    assert.deepEqual(familyTraits(normalize({family:'Веснушки'})),['freckles']);
 });

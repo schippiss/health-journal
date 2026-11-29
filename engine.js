@@ -1,17 +1,26 @@
+import { medicalStatus, healthState } from './health-state.js';
 import { sceneStatuses } from './scene.js';
 // All probabilities are fictional roleplay settings, not clinical estimates.
 export const ZONES = { head: 'Голова', chest: 'Грудь', abdomen: 'Живот', leftArm: 'Левая рука', rightArm: 'Правая рука', leftLeg: 'Левая нога', rightLeg: 'Правая нога', back: 'Спина', buttocks: 'Ягодицы' };
-export const GENETIC_TRAITS = { freckles: 'Веснушки', curls: 'Волнистые волосы', carrier: 'Носительство рецессивного варианта обмена веществ', expressed: 'Наследственная особенность обмена веществ', motion: 'Склонность к укачиванию', pollen: 'Чувствительность к пыльце', drySkin: 'Чувствительность к сухому воздуху', light: 'Повышенная чувствительность к яркому свету', migraine: 'Семейная склонность к мигреням', asthma: 'Семейная склонность к астматическим эпизодам' };
+export const GENETIC_TRAITS = { cftrCarrier:'Носительство варианта CFTR', cftrAffected:'Две изменённые копии CFTR · риск муковисцидоза', hbbCarrier:'Носительство варианта HBB', hbbAffected:'Две изменённые копии HBB · риск наследственного заболевания крови', freckles: 'Веснушки', curls: 'Волнистые волосы', carrier: 'Носительство рецессивного варианта обмена веществ', expressed: 'Наследственная особенность обмена веществ', motion: 'Склонность к укачиванию', pollen: 'Чувствительность к пыльце', drySkin: 'Чувствительность к сухому воздуху', light: 'Повышенная чувствительность к яркому свету', migraine: 'Семейная склонность к мигреням', asthma: 'Семейная склонность к астматическим эпизодам' };
+export const RECESSIVE_TRAITS = [
+    {carrier:'cftrCarrier',affected:'cftrAffected',frequency:.03},
+    {carrier:'hbbCarrier',affected:'hbbAffected',frequency:.015},
+    {carrier:'carrier',affected:'expressed',frequency:0},
+];
 export function drawGenome(seed, parents = [], extra = []) {
     const roll = key => randomAt(seed + ':' + key);
     const keys = [...new Set(parents.length ? parents.flat() : [...Object.keys(GENETIC_TRAITS), ...extra])];
-    const traits = keys.filter(key => !['carrier','expressed'].includes(key) && roll(key) < (parents.length ? 1 - .5 ** parents.filter(p => p.includes(key)).length : .18));
-    const copies = parents.length ? parents.filter((p,i) => p.includes('expressed') || (p.includes('carrier') && roll('copy'+i) < .5)).length : Number(roll('carrier') < .08);
-    if (copies) traits.push(copies === 2 ? 'expressed' : 'carrier');
+    const recessive=new Set(RECESSIVE_TRAITS.flatMap(g=>[g.carrier,g.affected]));
+    const traits = keys.filter(key => !recessive.has(key) && ((!parents.length && extra.includes(key)) || roll(key) < (parents.length ? 1 - .5 ** parents.filter(p => p.includes(key)).length : .18)));
+    for (const gene of RECESSIVE_TRAITS) {
+        const copies = parents.length ? parents.filter((p,i)=>p.includes(gene.affected) || (p.includes(gene.carrier) && roll(gene.carrier+':copy'+i)<.5)).length : extra.includes(gene.affected) ? 2 : extra.includes(gene.carrier) ? 1 : Number(roll(gene.carrier)<gene.frequency);
+        if (copies) traits.push(copies===2?gene.affected:gene.carrier);
+    }
     return traits;
 }
 export function familyTraits(p) {
-    return [...new Set([...(p.genome || []), ...(p.family || '').split('\n').filter(Boolean).map(t => 'custom:'+t.slice(0,100))])];
+    return [...new Set([...(p.genome || []), ...(p.family || '').split('\n').filter(Boolean).map(t => Object.keys(GENETIC_TRAITS).find(key=>GENETIC_TRAITS[key].toLocaleLowerCase()===t.trim().toLocaleLowerCase()) || 'custom:'+t.slice(0,100))])];
 }
 export function inheritedRisk(genome, kind) {
     const trait = { migraine: 'migraine', asthma: 'asthma', allergy: 'pollen' }[kind];
@@ -49,7 +58,7 @@ export function normalize(value = {}) {
     for (const k of ['conditions', 'allergies', 'intolerances', 'traits', 'notes', 'family']) p[k] = str(value[k]);
     for (const field of ['temperature','physical','mental']) {
         const obs = value.observations?.[field];
-        if (obs && typeof obs.text === 'string') p.observations[field] = {text: str(obs.text,160), day: clamp(obs.day,0,1000000)};
+        if (obs && medicalStatus(field,obs.text)) p.observations[field] = {text: medicalStatus(field,obs.text), day: clamp(obs.day,0,1000000)};
     }
     p.lastChildGenome = Array.isArray(value.lastChildGenome) ? value.lastChildGenome.filter(x=>typeof x==='string').slice(0,30) : null;
     p.genome = Array.isArray(value.genome) ? [...new Set(value.genome.filter(x => typeof x === 'string' && (Object.hasOwn(GENETIC_TRAITS, x) || /^custom:.{1,100}$/.test(x))).slice(0, 30))] : null;
@@ -61,8 +70,8 @@ export function normalize(value = {}) {
         const def = RULES[x.kind] || { name: 'Своё заболевание', category: 'ordinary', rate: .01, duration: 7, triggers: [], symptom: '' };
         return { id: str(x.id, 100) || `rule-${i}`, kind: x.kind, name: str(x.name, 120) || def.name, category: ['ordinary', 'chronic', 'dangerous', 'fatal'].includes(x.category) ? x.category : def.category, rate: clamp(x.rate, 0, 1, def.rate), duration: x.duration === null ? null : clamp(x.duration, .05, 3650, def.duration ?? 7), triggers: (Array.isArray(x.triggers) ? x.triggers : def.triggers).filter(t => Object.hasOwn(FACTORS, t)), symptom: typeof x.symptom === 'string' ? str(x.symptom, 500) : def.symptom, enabled: x.enabled !== false, hazard: clamp(x.hazard, 0, 1000000), episode: Math.round(clamp(x.episode, 0, 1000000)), active: !!x.active, onset: clamp(x.onset, 0, 1000000), until: x.until === null ? null : clamp(x.until, 0, 1000000), recovered: clamp(x.recovered, 0, 1000000), treatmentDay: clamp(x.treatmentDay, -1, 1000000, -1), rollDay: clamp(x.rollDay, -1, 1000000, -1), complication: str(x.complication, 120), complicationChance: clamp(x.complicationChance, 0, 100, 0), complicated: !!x.complicated };
     });
-    const c = value.cycle || {}; p.cycle = { enabled: !!c.enabled, length: Math.round(clamp(c.length, 15, 60, 28)), bleeding: Math.round(clamp(c.bleeding, 1, 12, 5)), startDay: clamp(c.startDay, -1000000, 1000000), symptoms: str(c.symptoms, 500) };
-    const g = value.pregnancy || {}; p.pregnancy = { findings: str(g.findings,2000), parent: str(g.parent,160), childGenome: Array.isArray(g.childGenome) ? g.childGenome.filter(x => typeof x === 'string').slice(0,30) : null, enabled: !!g.enabled, active: !!g.active, gestationDays: clamp(g.gestationDays, 0, 350), atDay: clamp(g.atDay, 0, 1000000), known: !!g.known, chance: clamp(g.chance, 0, 1, .2) };
+    const c = value.cycle || {}; p.cycle = { enabled: !!c.enabled, length: Math.round(clamp(c.length, 15, 60, 28)), bleeding: Math.round(clamp(c.bleeding, 1, 12, 5)), startDay: clamp(c.startDay, -1000000, 1000000, 0), symptoms: str(c.symptoms, 500) };
+    const g = value.pregnancy || {}; p.pregnancy = { pending: g.pending && Number.isFinite(g.pending.at) ? {at:clamp(g.pending.at,0,1000000), resolve:clamp(g.pending.resolve,0,1000000), success:!!g.pending.success, parent:str(g.pending.parent,160), id:str(g.pending.id,160)} : null, lastExposure: Number.isFinite(g.lastExposure)?g.lastExposure:null, findings: str(g.findings,2000), parent: str(g.parent,160), childGenome: Array.isArray(g.childGenome) ? g.childGenome.filter(x => typeof x === 'string').slice(0,30) : null, enabled: !!g.enabled, active: !!g.active, gestationDays: clamp(g.gestationDays, 0, 350), atDay: clamp(g.atDay, 0, 1000000), known: !!g.known, chance: clamp(g.chance, 0, 1, .2) };
     for (const [k, v] of Object.entries(value.factors || {})) if (Object.hasOwn(FACTORS, k)) p.factors[k] = clamp(v, 0, 1000000);
     p.exposureIds = (Array.isArray(value.exposureIds) ? value.exposureIds : []).filter(x => typeof x === 'string').slice(-500);
     return p;
@@ -80,13 +89,25 @@ export function pregnancyAt(p, day) {
     if (p.gender === 'male' || !p.pregnancy.active) return null;
     const days = p.pregnancy.gestationDays + Math.max(0, day - p.pregnancy.atDay), week = Math.floor(days / 7);
     const stage = days < 14 ? 'Первые две акушерские недели: расчётный период до зачатия.' : days < 28 ? 'Ранний этап после зачатия; заметных симптомов может не быть.' : days < 56 ? 'Закладываются основные органы; возможны утомляемость и тошнота, но не обязательны.' : days < 98 ? 'Продолжается формирование и развитие органов; самочувствие индивидуально.' : days < 154 ? 'Рост плода; в этом периоде могут стать заметны шевеления.' : days < 196 ? 'Созревание органов, движения становятся ощутимее.' : days < 259 ? 'Набор массы и дальнейшее созревание; возможна повышенная утомляемость.' : 'Поздний срок; дальнейшее развитие и роды определяются сюжетом вручную.';
-    return { days, week, remainder: Math.floor(days % 7), remaining: Math.max(0, 280 - Math.floor(days)), stage, symptomsPossible: days >= 28 };
+    const conceptionDays = Math.max(0,days-14);
+    return { conceptionDays, conceptionWeek:Math.floor(conceptionDays/7), conceptionRemainder:Math.floor(conceptionDays%7), days, week, remainder: Math.floor(days % 7), remaining: Math.max(0, 280 - Math.floor(days)), stage, symptomsPossible: days >= 28 };
 }
 function log(world, who, text) { world.log.push({ day: world.day, who, text }); if (world.log.length > 400) world.log.shift(); }
 export function advance(world, to, options = {}) {
     to = Number(to); if (!Number.isFinite(to) || to < world.day || to - world.day > 3650) return false;
     const from = world.day;
     for (const [who, p] of Object.entries(world.profiles)) {
+        const pending=p.pregnancy.pending;
+        if (pending && pending.resolve<=to) {
+            p.pregnancy.pending=null;
+            if (pending.success && !p.pregnancy.active) {
+                Object.assign(p.pregnancy,{active:true,known:false,gestationDays:14,atDay:pending.at,findings:'',parent:pending.parent,childGenome:null});
+                const other=world.profiles[pending.parent];
+                if (other) p.pregnancy.childGenome=drawGenome(world.seed+':'+pending.id,[familyTraits(p),familyTraits(other)]);
+                world.day=pending.resolve;
+                log(world,who,'Беременность · ранний скрытый срок');
+            }
+        }
         for (const r of p.rules) {
             let cursor = from;
             // Split at factor expiry / recovery boundaries; event time is independent of message count.
@@ -168,18 +189,23 @@ export function applyEvent(world, event, options = {}, source = 'manual') {
         }
     }
     if (event.type === 'status' && ['physical','mental','temperature'].includes(event.field)) {
-        const text = str(event.text,160).trim();
+        const text = medicalStatus(event.field,event.code || event.text);
         if (text) {
             if (p.observations[event.field]?.text !== text) log(world,event.who,text);
             p.observations[event.field] = {text, day: world.day};
         }
     }
     if (event.type === 'gestation' && p.gender !== 'male' && ageAt(p,world.day) >= 18 && (p.cycle.enabled || p.pregnancy.enabled || p.pregnancy.active)) {
-        if (event.action === 'confirmed' && Number.isFinite(event.weeks) && event.weeks >= 0 && event.weeks <= 49) {
-            Object.assign(p.pregnancy,{active:true,known:true,gestationDays:event.weeks*7,atDay:world.day});
-        } else if (event.action === 'ended' && p.pregnancy.active) {
+        if (event.action === 'confirmed' && (p.pregnancy.active || Number.isFinite(event.weeks) && event.weeks >= 0 && event.weeks <= 49)) {
+            if (!p.pregnancy.active || event.dated === true && event.confirmedOutcome === true) {
+                if (!Number.isFinite(event.weeks) || event.weeks<0 || event.weeks>49) return;
+                p.pregnancy.gestationDays=event.weeks*7+(event.basis==='conception'?14:0);
+                p.pregnancy.atDay=world.day;
+            }
+            Object.assign(p.pregnancy,{active:true,pending:null,known:true});
+        } else if (event.action === 'ended' && p.pregnancy.active && (source === 'manual' || event.confirmedOutcome === true)) {
             p.lastChildGenome = p.pregnancy.childGenome;
-            Object.assign(p.pregnancy,{active:false,known:false,findings:'',parent:'',childGenome:null});
+            Object.assign(p.pregnancy,{active:false,pending:null,known:false,findings:'',parent:'',childGenome:null});
             p.cycle.startDay=world.day;
         }
     }
@@ -215,11 +241,19 @@ export function applyEvent(world, event, options = {}, source = 'manual') {
         if (injury) { injury.healed = true; log(world, event.who, `Зажило: ${injury.text}`); }
     }
     if (event.type === 'exposure' && p.gender !== 'male' && p.pregnancy.enabled && !p.pregnancy.active && ageAt(p, world.day) >= 18 && event.unprotected === true && event.conceptionPossible === true) {
-        const id = str(event.id, 100) || source;
+        const id = str(event.episode || event.id, 100) || source;
+        if (!event.legacy && (event.completed !== true || event.semenExposure !== true)) return;
+        if (!event.legacy && (p.pregnancy.pending || (p.pregnancy.lastExposure !== null && p.pregnancy.lastExposure !== undefined && world.day-p.pregnancy.lastExposure<.125))) return;
         if (p.exposureIds.includes(id)) return; p.exposureIds.push(id);
         const cycle = cycleAt(p, world.day);
         if (!cycle) { log(world, event.who, 'Вероятность беременности не рассчитана: цикл не настроен.'); return; }
         const chance = p.pregnancy.chance * cycle.chanceFactor;
+        if (!event.legacy) {
+            p.pregnancy.lastExposure=world.day;
+            p.pregnancy.pending={at:world.day,resolve:world.day+8,success:randomAt(world.seed+':'+event.who+':pregnancy:'+id)<chance,parent:str(event.parent,160),id};
+            log(world,event.who,'Репродуктивное событие учтено');
+            return;
+        }
         if (randomAt(`${world.seed}:${event.who}:pregnancy:${id}`) < chance) { p.pregnancy = { ...p.pregnancy, findings: '', parent: '', childGenome: null, active: true, gestationDays: 14, atDay: world.day, known: false }; const other = Object.hasOwn(world.profiles,event.parent) && event.parent !== event.who && world.profiles[event.parent];
             if (other) { p.pregnancy.parent=event.parent; p.pregnancy.childGenome=drawGenome(world.seed+':'+id,[familyTraits(p),familyTraits(other)]); }
             log(world, event.who, 'Беременность началась · ещё не известна персонажу'); }
@@ -229,7 +263,7 @@ export function applyEvent(world, event, options = {}, source = 'manual') {
 export function parseMarker(text) {
     const matches = [...String(text).matchAll(/<!--QH:([\s\S]{1,12000}?)-->/g)];
     if (!matches.length) return null;
-    try { const v = JSON.parse(matches.at(-1)[1]); if (!v || typeof v !== 'object' || !Number.isFinite(v.day) || !Array.isArray(v.events)) return null; return { day: v.day, events: v.events.slice(0, 30), ...(v.v === 2 && { timeQuote: str(v.timeQuote, 500) }) }; } catch { return null; }
+    try { const v = JSON.parse(matches.at(-1)[1]); if (!v || typeof v !== 'object' || !Number.isFinite(v.day) || !Array.isArray(v.events)) return null; return { version:v.v || 1, day: v.day, events: v.events.slice(0, 30), ...(v.v >= 2 && { timeQuote: str(v.timeQuote, 500) }) }; } catch { return null; }
 }
 
 function recordSceneHealth(world, e, source) {
@@ -273,7 +307,8 @@ export function replay(record, messages, options = {}) {
     const lastLegacy = messages.findLastIndex(message => legacy.has(message.id));
     const world = { day: record.startDay || 0, manualIllness: lastLegacy < 0, seed: record.seed, profiles: Object.fromEntries(Object.entries(record.base || {}).map(([k, p]) => [k, normalize(p)])), log: [], warnings: [] };
     const previousOptions = options;
-    if (options.priorManualThrough && messages.some(m=>m.id===options.priorManualThrough)) options={...options,manualIllness:true};
+    const priorManualIndex = messages.findIndex(m=>m.id===options.priorManualThrough);
+    if (priorManualIndex >= 0) options={...options,manualIllness:true};
     const anchored = new Map();
     for (const op of record.manual || []) {
         if (op.disabled) continue;
@@ -292,6 +327,8 @@ export function replay(record, messages, options = {}) {
     let previousUserText = '';
     for (const [index, msg] of messages.entries()) {
         const id = msg.id;
+        options = {...previousOptions,...msg.options};
+        if (priorManualIndex >= index) options.manualIllness=true;
         const ignored = msg.skip || ignoredIds.has(id);
         if (msg.user && !msg.system) previousUserText = msg.text;
         if (!ignored && options.autoEvents && options.names && !msg.system) {
@@ -313,7 +350,11 @@ export function replay(record, messages, options = {}) {
                     if (validClock) advance(world, clamp(e.at, world.day, marker.day, marker.day), options);
                     if (e.type === 'condition' || e.type === 'fact') {
                         if (!quote || cited(quote)) recordSceneHealth(world, { ...e, quote }, `${id}:${n}`);
-                    } else applyEvent(world, { ...e, quote: cited(quote) ? quote : '', id: `${id}:${n}` }, options, `${id}:${n}`);
+                    } else {
+                        if (e.type==='exposure' && marker.version>=3 && !cited(quote)) return;
+                        if (e.type==='gestation' && e.action==='ended' && (!cited(quote) || !['birth','loss','termination'].includes(e.outcome))) return;
+                        applyEvent(world, { ...e, confirmedOutcome:e.type==='gestation' && cited(quote), legacy:e.type==='exposure' && marker.version<3, quote: cited(quote) ? quote : '', id: `${id}:${n}` }, options, `${id}:${n}`);
+                    }
                 });
                 if (validClock && marker.day > initialDay) advance(world, marker.day, options);
             }
@@ -333,7 +374,8 @@ export function summary(world, names, limit = 1400) {
         const active = p.rules.filter(r => r.active).map(r => `${r.name}: ${r.symptom}${r.complicated ? `, ${r.complication}` : ''}`);
         const injuries = p.injuries.filter(i => !i.healed).map(i => `${ZONES[i.zone]}: ${i.text}; учитывать болезненность при касании/движении`);
         const pregnancy = pregnancyAt(p, world.day), cycle = cycleAt(p, world.day);
-        const parts = [...Object.values(p.observations).filter(o => world.day - o.day < 1).map(o => o.text), ...active, ...injuries, pregnancy && (p.pregnancy.known ? `Беременность ${pregnancy.week} нед. ${pregnancy.remainder} дн. ${pregnancy.stage}` : pregnancy.symptomsPossible ? 'Возможны неспецифические ранние симптомы, без знания причины и без обязательного упоминания.' : ''), cycle?.phase === 'Менструация' && p.cycle.symptoms, p.conditions && `База: ${p.conditions}`, p.allergies && `Аллергии: ${p.allergies}`, p.intolerances && `Пищевые ограничения: ${p.intolerances}`, p.traits && `Предрасположенности, не диагнозы: ${p.traits}`, p.notes].filter(Boolean);
+        const state=healthState(p,world.day);
+        const parts = [state.temperature+' ('+state.temperatureSource+')', state.physical, state.mental, ...active, ...injuries, pregnancy && (p.pregnancy.known ? `Беременность ${pregnancy.week} нед. ${pregnancy.remainder} дн. ${pregnancy.stage}` : pregnancy.symptomsPossible ? 'Возможны неспецифические ранние симптомы, без знания причины и без обязательного упоминания.' : ''), cycle?.phase === 'Менструация' && p.cycle.symptoms, p.conditions && `База: ${p.conditions}`, p.allergies && `Аллергии: ${p.allergies}`, p.intolerances && `Пищевые ограничения: ${p.intolerances}`, p.traits && `Предрасположенности, не диагнозы: ${p.traits}`, p.notes].filter(Boolean);
         if (parts.length) blocks.push(`${names[key] || key}: ${parts.join('; ')}`);
     }
     if (!blocks.length) return '';
