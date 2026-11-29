@@ -9,9 +9,18 @@ const send = (method, params = {}) => new Promise((resolve, reject) => { const i
 async function evaluate(expression) { const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; }
 const pause = ms => new Promise(r => setTimeout(r, ms));
 const click = selector => evaluate(`{const s=${JSON.stringify(selector)}; if(!document.querySelector(s) && s.startsWith('[data-tab=')) document.querySelector('[data-tab="settings"]').click(); document.querySelector(s).click();}`);
-const value = (selector, v) => evaluate(`{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(v)};e.dispatchEvent(new Event('change',{bubbles:true}));}`);
+const value = async (selector,v) => {
+    const match=selector.match(/^\[data-field=(?:"([^"]+)"|([^\]]+))\]$/);
+    const field=match && (match[1] || match[2]);
+    const pageField=field && await evaluate(`{const e=document.querySelector(${JSON.stringify(selector)});!e || e.readOnly}`);
+    if(pageField) await click('[data-action=page-edit]');
+    const actual=pageField?'[data-page-field="'+field+'"]':selector;
+    await evaluate(`{const e=document.querySelector(${JSON.stringify(actual)});if(!e) throw Error('Missing field '+${JSON.stringify(actual)});e.value=${JSON.stringify(v)};e.dispatchEvent(new Event('change',{bubbles:true}));}`);
+    if(pageField) await click('[data-action=editor-save]');
+};
+
 const assert = (ok, text) => { if (!ok) throw new Error(text); console.log('PASS', text); };
-await send('Runtime.enable'); await send('Page.enable');
+await send('Runtime.enable'); await send('Page.enable'); await send('Network.enable'); await send('Network.setCacheDisabled',{cacheDisabled:true});
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
 await send('Page.navigate', { url: 'http://127.0.0.1:8765/demo.html?demo' }); await pause(800);
 await evaluate("localStorage.removeItem('qh-demo-v2')"); await send('Page.reload'); await pause(600);
@@ -21,6 +30,7 @@ assert(await evaluate("!!document.querySelector('.qh-blank-fields:not([open]) [d
 await evaluate('document.fonts.ready.then(()=>true)');
 await mkdir('previews', { recursive: true });
 async function captureSheet(name) {
+    await evaluate("{const note=document.querySelector('body>p');if(note) note.style.visibility='hidden';}");
     const clip = await evaluate("{const r=document.querySelector('#qh-panel').getBoundingClientRect();const top=Math.max(0,r.top-42);({x:Math.max(0,r.left-4),y:top,width:r.width+8,height:r.bottom-top+5,scale:1})}");
     await writeFile('previews/'+name+'.png',Buffer.from((await send('Page.captureScreenshot',{clip})).data,'base64'));
 }
@@ -29,14 +39,20 @@ await captureSheet('desktop');
 await click('[data-field="cycle.enabled"]');
 await click('.qh-blank-fields summary');
 await value('[data-field="notes"]', '<script>alert(1)</script> заметка');
-await value('#qh-injury', 'Саднящий укус'); await click('[data-action="injury"]');
-assert(await evaluate("document.querySelectorAll('[data-heal]').length===1"), 'injury added');
+await click('[data-action=page-edit]'); await value('[data-page-field=newInjuryText]', 'Саднящий укус'); await click('[data-action=editor-save]');
+assert(await evaluate("document.querySelectorAll('.qh-record').length===1"), 'injury added');
+await click('[data-action=page-edit]');await value('[data-page-field=newInjuryText]','Второй порез');await click('[data-action=editor-save]');
+assert(await evaluate("document.querySelectorAll('.qh-record').length===2"), 'separate page saves create distinct injuries');
 await click('[data-action="flip"]'); assert(await evaluate("!!document.querySelector('[data-zone=" + '"buttocks"' + "]')"), 'back silhouette');
 await click('[data-tab="cycle"]'); await click('[data-field="cycle.enabled"]'); await click('[data-action="pregnancy-manual"]'); await value('#qh-weeks', '8'); await click('[data-action="editor-save"]');
 assert(await evaluate("document.querySelector('.qh-content').textContent.includes('недель + 0')"), 'manual pregnancy');
 await click('[data-tab="pregnancy"]');
 assert(await evaluate("document.querySelector('.qh-chart .qh-phase-track [aria-current=step]').textContent.includes('1 триместр')"),'pregnancy sheet shows active trimester');
+assert(await evaluate("!document.querySelector('.qh-anatomy,[data-zone]')"), 'pregnancy sheet has no injury mannequin');
+assert(await evaluate("document.querySelector('.qh-now').getBoundingClientRect().top < document.querySelector('.qh-leaves').getBoundingClientRect().top"), 'health overview precedes navigation');
 await captureSheet('pregnancy');
+await value('[data-field="pregnancy.findings"]','Контрольное наблюдение');
+assert(await evaluate(`document.querySelector('[data-field="pregnancy.findings"]').value==='Контрольное наблюдение'`), 'page editor saves fetal findings');
 await click('[data-tab="illness"]');
 await click('[data-illness-action="start"]');
 await value('[data-treatment-note]', 'Лечение по сюжету');
@@ -55,7 +71,7 @@ for (const theme of ['paper','wine','night','botanical']) { await click(`[data-t
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 for (const tab of ['dossier','illness','pregnancy','scan','history','settings']) { await click(`[data-tab="${tab}"]`); assert(await evaluate("document.querySelector('.qh-content').scrollWidth<=document.querySelector('.qh-content').clientWidth+1"), 'no horizontal overflow '+tab); }
 await click('[data-tab="dossier"]');
-await evaluate(`{const f=document.querySelector('[data-field=notes]'); f.value='Длинная запись '.repeat(80); f.dispatchEvent(new Event('input',{bubbles:true}));}`);
+await value('[data-field=notes]','Длинная запись '.repeat(80));
 assert(await evaluate("{const f=document.querySelector('[data-field=notes]');f.clientHeight>=f.scrollHeight && f.clientHeight>100}"), 'long mobile notes expand');
 await value('[data-field="notes"]', '<script>alert(1)</script> заметка');
 await click('[data-tab="dossier"]');
@@ -101,7 +117,42 @@ async function tap(selector) {
     await send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]});
     await pause(150);
 }
-await pause(400); await tap('[data-tab="settings"]');
+await pause(400);
+assert(await evaluate("!document.querySelector('#qh-person') && getComputedStyle(document.querySelector('.qh-name-tabs')).display==='flex'"), 'mobile uses visible character tabs without dropdown');
+await tap('[data-person="char:alex.png"]');
+assert(await evaluate("document.querySelector('.qh-name-tabs [aria-selected=true]').dataset.person==='char:alex.png'"), 'touch selects character tab');
+await tap('[data-person^="user:"]');
+assert(await evaluate("document.querySelector('.qh-name-tabs [aria-selected=true]').dataset.person.startsWith('user:')"), 'touch switches to next character');
+assert(await evaluate("!document.querySelector('[data-action=fill]')"), 'fill is absent from main sheet');
+assert(await evaluate("!document.querySelector('.qh-pencil,[data-edit-field]') && document.querySelectorAll('[data-action=page-edit]').length===1"), 'one page edit action replaces scattered pencils');
+const beforeEdit=await evaluate("document.querySelector('.qh-now').textContent");
+await tap('[data-action=page-edit]');
+await value('[data-page-field=temperature]','37.4');
+await value('[data-page-field=mental]','Тревога');
+await value('[data-page-field=physical]','Тошнота');
+await value('[data-page-field=conditions]','Ручная запись');
+assert(await evaluate("document.querySelector('.qh-now').textContent")===beforeEdit,'draft does not change saved status before Save');
+assert(await evaluate("[...document.querySelectorAll('[data-person]')].every(e=>e.disabled)"), 'draft stays attached to one character');
+await tap('[data-action=editor-cancel]');
+assert(await evaluate("document.querySelector('.qh-now').textContent")===beforeEdit,'Cancel discards all page edits');
+await tap('[data-action=page-edit]');
+await value('[data-page-field=temperature]','37.4');
+await value('[data-page-field=mental]','Тревога');
+await value('[data-page-field=physical]','Тошнота');
+await value('[data-page-field=conditions]','Ручная запись');
+await tap('[data-action=editor-save]');
+await send('Page.reload'); await pause(500); await tap('[data-person^="user:"]');
+assert(await evaluate("{const t=document.querySelector('.qh-now').textContent;t.includes('37,4') && t.includes('Тревога') && t.includes('Тошнота') && t.includes('вручную')}"), 'all page statuses persist on reload');
+assert(await evaluate("document.querySelector('[data-field=conditions]').value==='Ручная запись'"), 'page medical text persists');
+await tap('[data-action=page-edit]');
+await value('[data-page-field=temperature]','99');
+await value('[data-page-field=conditions]','Не должно сохраниться');
+await tap('[data-action=editor-save]');
+assert(await evaluate("!!document.querySelector('.qh-page-editor')"), 'invalid temperature keeps draft open');
+await tap('[data-action=editor-cancel]');
+assert(await evaluate("document.querySelector('[data-field=conditions]').value==='Ручная запись'"), 'invalid save commits none of the fields');
+await tap('[data-tab="settings"]');
+assert(await evaluate("!!document.querySelector('.qh-fill-settings [data-action=fill]')"), 'fill is available inside settings');
 await value('[data-setting=connection]', 'mobile-test');
 await send('Page.reload'); await pause(500);
 await tap('[data-tab="settings"]');
@@ -110,7 +161,7 @@ await evaluate("localStorage.removeItem('qh-host-case')");
 // Exercise the real extension entry point using the host API contract and a deterministic provider.
 await send('Page.addScriptToEvaluateOnNewDocument',{source:`
   window.scanCalls=0;
-  const host={chatId:'integration-test',chatMetadata:{},chat:[],characterId:0,name1:'Игрок',characters:[{name:'Алекс',avatar:'a',data:{description:'У Алекса мигрень.',character_book:{entries:[{content:'Алекс реагирует на пыльцу.'}]}}}],extensionSettings:{connectionManager:{profiles:[{id:'test',name:'Тест'}]}},ConnectionManagerRequestService:{async sendRequest(id,messages){window.scanCalls++; const data=JSON.parse(messages[1].content); if(data.sources.length!==2) throw Error('Both sources required'); return {content:JSON.stringify({items:[{field:'conditions',text:'Мигрень',source:data.sources[0].id,rule:'migraine'},{field:'allergies',text:'Пыльца',source:data.sources[1].id}]})};}}};const saved=JSON.parse(localStorage.getItem('qh-host-case') || 'null');
+  const host={extensionPrompts:{},setExtensionPrompt(key,value){this.extensionPrompts[key]={value};},chatId:'integration-test',chatMetadata:{},chat:[],characterId:0,name1:'Игрок',characters:[{name:'Алекс',avatar:'a',data:{description:'У Алекса мигрень.',character_book:{entries:[{content:'Алекс реагирует на пыльцу.'}]}}}],extensionSettings:{connectionManager:{profiles:[{id:'test',name:'Тест'}]}},ConnectionManagerRequestService:{async sendRequest(id,messages){window.scanCalls++; const data=JSON.parse(messages[1].content); if(data.sources.length!==2) throw Error('Both sources required'); return {content:JSON.stringify({items:[{field:'conditions',text:'Мигрень',source:data.sources[0].id,rule:'migraine'},{field:'allergies',text:'Пыльца',source:data.sources[1].id}]})};}}};const saved=JSON.parse(localStorage.getItem('qh-host-case') || 'null');
   if (saved) {host.chat=saved.chat;host.chatMetadata=saved.metadata;host.extensionSettings=saved.settings;}
   host.saveChat=host.saveMetadataDebounced=host.saveSettingsDebounced=()=>localStorage.setItem('qh-host-case',JSON.stringify({chat:host.chat,metadata:host.chatMetadata,settings:host.extensionSettings}));
   const handlers={};
@@ -118,9 +169,9 @@ await send('Page.addScriptToEvaluateOnNewDocument',{source:`
   host.eventSource={on(k,fn){(handlers[k] ||= []).push(fn);}};
   window.healthEmit=k=>(handlers[k] || []).forEach(fn=>fn());
   window.healthHost=host;window.SillyTavern={getContext:()=>host};`});
-await send('Page.reload');await pause(500);await click('#qh-launch');await click('[data-tab="settings"]');await value('[data-setting=connection]','test');await click('[data-tab="dossier"]');await click('[data-action=fill]');await pause(150);
+await send('Page.reload');await pause(500);await click('#qh-launch');await click('[data-tab="settings"]');await value('[data-setting=connection]','test');await click('[data-action=fill]');await pause(150);await click('[data-tab="dossier"]');
 assert(await evaluate("window.scanCalls===1 && document.querySelector('[data-field=conditions]').value==='Мигрень' && document.querySelector('[data-field=allergies]').value==='Пыльца'"),'one click fills two fields from card and lorebook');
-await click('[data-action=fill]');await pause(150);assert(await evaluate("document.querySelector('[data-field=conditions]').value==='Мигрень'"),'repeat scan preserves a single copy');
+await click('[data-tab=settings]');await click('[data-action=fill]');await pause(150);await click('[data-tab=dossier]');assert(await evaluate("document.querySelector('[data-field=conditions]').value==='Мигрень'"),'repeat scan preserves a single copy');
 
 await value('[data-field=age]','25');
 await click('[data-tab=cycle]');await click('[data-field="cycle.enabled"]');
@@ -161,9 +212,65 @@ await value('[data-field=traits]','Чувствительная кожа. Скл
 await click('[data-tab=cycle]');await click('[data-field="cycle.enabled"]');await value('[data-field="cycle.symptoms"]','Умеренные спазмы, утомляемость');
 await click('[data-tab=dossier]');await captureSheet('desktop');
 await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await pause(200);await captureSheet('mobile');
+assert(await evaluate("document.querySelector('.qh-now').getBoundingClientRect().height<90"),'healthy summary under 90px on mobile');
+assert(await evaluate("document.querySelector('.qh-leaves').getBoundingClientRect().height<55"),'main tabs fit on one mobile row');
+await tap('[data-action=page-edit]');
+await value('[data-page-field=notes]','Черновик до обновления');
+await evaluate("document.querySelector('[data-page-field=notes]').focus();window.healthEmit('MESSAGE_RECEIVED')");
+assert(await evaluate("document.activeElement.dataset.pageField==='notes'"),'RP refresh keeps editor focus');
+assert(await evaluate("document.querySelector('[data-page-field=notes]').value==='Черновик до обновления'"),'RP refresh preserves page draft');
+assert(await evaluate("document.querySelector('.qh-content').scrollWidth<=document.querySelector('.qh-content').clientWidth+1"),'page editor fits mobile width');
+await tap('[data-action=editor-cancel]');
 await send('Emulation.setDeviceMetricsOverride',{width:1280,height:1120,deviceScaleFactor:1,mobile:false});
-await click('[data-tab=pregnancy]');await click('[data-action=pregnancy-manual]');await value('#qh-weeks','10');await click('[data-action=editor-save]');await captureSheet('pregnancy');
+await click('[data-tab=pregnancy]');await click('[data-action=page-edit]');
+await click('[data-page-field="pregnancy.active"]');await value('[data-page-field=weeks]','10');await click('[data-action=editor-save]');await captureSheet('pregnancy');
+await evaluate("Promise.all([...document.querySelectorAll('#qh-panel img')].map(img=>img.decode()))");
 assert(await evaluate("[...document.querySelectorAll('#qh-panel img')].every(img=>img.complete && img.naturalWidth>0)"),'interface has no broken images');
+for(const theme of ['paper','wine','botanical','night']) {
+    await click('[data-tab=settings]');await click('[data-theme="'+theme+'"]');await click('[data-tab=dossier]');
+    await evaluate("document.querySelector('.qh-ornament').decode()");
+    assert(await evaluate("document.querySelector('.qh-ornament').src.endsWith('ornament-"+theme+".svg')"),'distinct ornament for '+theme);
+    await captureSheet('theme-'+theme);
+}
+await click('[data-tab=settings]');await click('[data-theme=paper]');await click('[data-tab=dossier]');
+
+await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+await evaluate(`{
+const h=window.healthHost;h.chatId='moodlet-check';h.chatMetadata={};h.chat=[];window.healthEmit('CHAT_CHANGED');
+h.chatMetadata.quietHealthJournal.options.ordinary=false;h.chatMetadata.quietHealthJournal.options.chronic=false;
+const text='Алекс чувствует усталость после бессонной ночи, тошноту после поездки и тревогу.';
+h.chat.push({name:'Алекс',send_date:'moodlet-start',mes:text+'<!--QH:'+JSON.stringify({v:4,day:0,timeQuote:'',events:[
+{type:'status',who:'char:a',field:'physical',code:'fatigue',hours:24,intensity:3,cause:'Бессонная ночь',quote:'после бессонной ночи'},
+{type:'status',who:'char:a',field:'physical',code:'nausea',hours:4,intensity:2,cause:'Поездка',quote:'после поездки'},
+{type:'status',who:'char:a',field:'mental',code:'anxiety',hours:24,intensity:2}
+]})+'-->'});window.healthEmit('MESSAGE_RECEIVED');h.saveChat();
+}`);
+await click('[data-tab=dossier]');
+assert(await evaluate("document.querySelectorAll('.qh-mood-card').length===3 && !document.querySelector('.qh-mood-details').open"),'three distinct moodlets start with details collapsed');
+await tap('.qh-mood-details>summary');
+assert(await evaluate("{const t=document.querySelector('.qh-mood-list').textContent;t.includes('Бессонная ночь') && t.includes('Поездка') && t.includes('Выраженное') && t.includes('4 ч')}"),'touch opens moodlet cause strength and remaining time');
+assert(await evaluate("document.querySelector('.qh-now').scrollWidth<=document.querySelector('.qh-now').clientWidth+1"),'expanded moodlets fit mobile width');
+await captureSheet('moodlets-mobile');
+assert(await evaluate("window.healthHost.extensionPrompts.quiet_health_clock.value.includes('recovery:') && !window.healthHost.extensionPrompts.quiet_health_clock.value.includes('semenExposure')"),'real entrypoint injects compact applicable event modules');
+await evaluate("{const h=window.healthHost;h.chat[0].mes=h.chat[0].mes.split('<!--')[0];h.chat[0].extra={};window.healthEmit('MESSAGE_RECEIVED');h.saveChat();}");
+await send('Page.reload');await pause(500);await click('#qh-launch');await click('[data-tab=dossier]');
+assert(await evaluate("document.querySelectorAll('.qh-mood-card').length===3"),'v4 moodlets survive stripped marker and reload');
+await evaluate(`{
+const h=window.healthHost;const text='Алекс проспал восемь часов.';
+h.chat.push({name:'Алекс',send_date:'moodlet-sleep',mes:text+'<!--QH:'+JSON.stringify({v:4,day:8/24,timeQuote:'восемь часов',events:[{type:'recovery',who:'char:a',kind:'sleep',hours:8,completed:true,episode:'night1',quote:text}]})+'-->'});
+window.healthEmit('MESSAGE_RECEIVED');h.saveChat();
+}`);
+assert(await evaluate("{const labels=[...document.querySelectorAll('.qh-mood-card b')].map(e=>e.textContent);labels.length===1 && labels[0]==='Тревога'}"),'sleep resolves fatigue and elapsed time resolves nausea while anxiety remains');
+await evaluate(`{
+const h=window.healthHost;const text='Алекс получил поддержку в разговоре, который длился два часа.';
+h.chat.push({name:'Алекс',send_date:'moodlet-support',mes:text+'<!--QH:'+JSON.stringify({v:4,day:10/24,timeQuote:'два часа',events:[{type:'recovery',who:'char:a',kind:'support',hours:2,completed:true,episode:'talk1',quote:text}]})+'-->'});
+window.healthEmit('MESSAGE_RECEIVED');
+}`);
+assert(await evaluate("document.querySelector('.qh-mood-card .qh-strength').textContent==='Лёгкое'"),'received support lowers temporary anxiety strength');
+const supported=await evaluate("document.querySelector('.qh-mood-card').textContent");
+await evaluate("window.healthEmit('MESSAGE_RECEIVED')");
+assert(await evaluate("document.querySelector('.qh-mood-card').textContent")===supported,'rerender never reapplies recovery');
+assert(errors.length===0,'no browser exceptions after moodlet scenarios');
 ws.close();
 
 

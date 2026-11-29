@@ -1,3 +1,4 @@
+import { moodletsAt, observationUntil } from './moodlets.js';
 export const PHYSICAL_STATES = {
     well: 'Хорошее самочувствие', fatigue: 'Усталость', weakness: 'Слабость',
     nausea: 'Тошнота', headache: 'Головная боль', dizziness: 'Головокружение',
@@ -25,19 +26,12 @@ export function healthState(p, day) {
     const wounds = p.injuries.filter(i=>!i.healed);
     const current = field => {
         const observation = p.observations[field];
-        return observation && day-observation.day < 1 ? medicalStatus(field,observation.text) : '';
+        return observation && day>=observation.day && day<observationUntil(observation) ? medicalStatus(field,observation.text) : '';
     };
-    const physical = [];
-    for (const rule of active) {
-        const symptom = {cold:'Слабость',stomach:'Тошнота',migraine:'Головная боль',tension:'Головная боль',asthma:'Одышка',allergy:'Зуд',dermatitis:'Зуд',insomnia:'Усталость'}[rule.kind];
-        if (symptom) physical.push(symptom);
-    }
-    if (wounds.length) physical.push('Боль');
-    if (p.factors.sleepLoss>day) physical.push('Недосып');
-    if (p.factors.exertion>day) physical.push('Усталость');
-    if (current('physical') && current('physical') !== 'Хорошее самочувствие') physical.push(current('physical'));
-    const symptoms=[...new Set(physical)];
-    const mental = current('mental') || (active.some(r=>r.kind==='panic')?'Паника':p.factors.stress>day?'Сильный стресс':'Спокойствие');
+    const moodlets=moodletsAt(p,day);
+    const override=current('physical') && p.observations.physical.origin==='manual';
+    const symptoms=moodlets.filter(m=>m.field==='physical').map(m=>m.label);
+    const mental=moodlets.find(m=>m.field==='mental')?.label || current('mental') || 'Спокойствие';
     let temperature = 36.6;
     const cycleDay=((day-p.cycle.startDay)%p.cycle.length+p.cycle.length)%p.cycle.length;
     if (p.pregnancy.active || p.cycle.enabled && cycleDay>p.cycle.length-14) temperature+=.2;
@@ -51,8 +45,8 @@ export function healthState(p, day) {
     const measured=current('temperature');
     return {
         temperature: measured || temperature.toFixed(1).replace('.',',')+' °C',
-        temperatureSource: measured ? 'из РП' : 'модель состояния',
-        physical: symptoms[0] || 'Хорошее самочувствие', mental, symptoms,
-        severity: wounds.some(i=>i.severity==='severe') || active.some(r=>['dangerous','fatal'].includes(r.category)) ? 'severe' : symptoms.length ? 'affected' : 'well',
+        temperatureSource: measured ? p.observations.temperature.origin==='manual'?'вручную':'из РП' : 'расчёт',
+        physical: symptoms[0] || 'Хорошее самочувствие', mental, symptoms, moodlets,
+        severity: !override && (wounds.some(i=>i.severity==='severe') || active.some(r=>['dangerous','fatal'].includes(r.category))) ? 'severe' : symptoms.length ? 'affected' : 'well',
     };
 }
