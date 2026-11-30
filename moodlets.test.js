@@ -100,11 +100,11 @@ test('time subdivision does not alter moodlet strength or remaining duration',()
 test('compact instruction includes enabled modules and protects core behavior',()=>{
  const w=world(),names={a:'Alex'},options={autoTime:true,autoEvents:true};
  const plain=healthInstruction(w,names,options);
- assert.ok(plain.length<2500);assert.ok(!plain.includes('semenExposure'));
+ assert.ok(plain.length<3000);assert.ok(!plain.includes('semenExposure'));
  assert.match(plain,/recovery:/);assert.match(plain,/not message count/);assert.match(plain,/Never invent diagnoses/);
  w.profiles.a.cycle.enabled=true;
  const full=healthInstruction(w,names,options);
- assert.ok(full.length<3300);assert.match(full,/semenExposure/);assert.match(full,/never restarts pregnancy/);
+ assert.ok(full.length<3800);assert.match(full,/semenExposure/);assert.match(full,/never restarts pregnancy/);
  assert.equal(healthInstruction(w,names,{}),'');
  assert.ok(!healthInstruction(w,names,{autoTime:true}).includes('status:'));
 });

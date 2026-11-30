@@ -70,7 +70,7 @@ export function captureMessages(record, chat, makeId) {
         let variant = entry.variants.find(v => v.signature === text);
         const marker = String(message.mes || '').match(/<!--QH:[\s\S]*?-->/g)?.at(-1);
         if (!variant) {
-            variant = {signature:text,marker:marker || '',options:Object.fromEntries(['autoTime','autoEvents','ordinary','chronic','dangerous','fatal','intensity'].filter(key=>record.options?.[key]!==undefined).map(key=>[key,record.options[key]]))};
+            variant = {signature:text,marker:marker || '',options:Object.fromEntries(['autoTime','autoEvents','ordinary','chronic','dangerous','fatal','intensity','infectionGuard'].filter(key=>record.options?.[key]!==undefined).map(key=>[key,record.options[key]]))};
             entry.variants.push(variant);
         } else if (marker && marker !== variant.marker) {
             variant.marker = marker;
@@ -90,4 +90,18 @@ export function replayText(record, message) {
 }
 export function saveBackup(backups, key, record) {
     if (key && usableRecord(record)) backups[key] = copy(record);
+}
+
+export function enableInfectionGuard(record,chat,makeId) {
+ if(record.infectionGuardRevision===1) return;
+ // Freeze historical random episodes before enabling the policy for new messages.
+ record.options ||= {};
+ record.options.infectionGuard=false;
+ captureMessages(record,chat,makeId);
+ for(const entry of Object.values(record.messageArchive || {})) for(const variant of entry.variants) {
+    variant.options ||= {...record.options};
+    if(variant.options.infectionGuard===undefined) variant.options.infectionGuard=false;
+ }
+ record.options.infectionGuard=true;
+ record.infectionGuardRevision=1;
 }

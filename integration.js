@@ -13,17 +13,17 @@ export async function requestJSON(ctx, profileId, instruction, data) {
 }
 export async function sources(ctx, card, bookNames = []) {
     const data = card?.data || card || {}, result = [];
-    for (const key of ['description', 'personality', 'scenario', 'creator_notes']) if (typeof data[key] === 'string' && data[key].trim()) result.push({ id: `card:${key}`, label: `Карточка · ${key}`, text: data[key].slice(0, 10000) });
+    for (const key of ['description', 'personality', 'scenario', 'creator_notes']) if (typeof data[key] === 'string' && data[key].trim()) result.push({ id: `card:${key}`, label: `Карточка · ${key}`, text: data[key] });
     const embedded = data.character_book?.entries;
-    if (Array.isArray(embedded)) embedded.filter(e => e.enabled !== false).forEach((e, i) => { if (e.content) result.push({ id: `embedded:${i}`, label: `Встроенная книга · ${e.name || e.comment || i + 1}`, text: String(e.content).slice(0, 8000) }); });
-    const names = [...new Set([data.extensions?.world, ...bookNames].filter(Boolean))].slice(0, 10);
+    if (Array.isArray(embedded)) embedded.filter(e => e.enabled !== false).forEach((e, i) => { if (e.content) result.push({ id: `embedded:${i}`, label: `Встроенная книга · ${e.name || e.comment || i + 1}`, text: String(e.content) }); });
+    const names = [...new Set([data.extensions?.world, ...bookNames].filter(Boolean))];
     for (const name of names) {
         if (!ctx.loadWorldInfo) throw new Error('В этой версии Tavern недоступно чтение лорбуков.');
         const book = await ctx.loadWorldInfo(name);
         if (!book?.entries) throw new Error(`Не удалось прочитать лорбук «${name}».`);
-        for (const [id, entry] of Object.entries(book.entries)) if (!entry.disable && entry.content) result.push({ id: `book:${name}:${id}`, label: `${name} · ${entry.comment || id}`, text: String(entry.content).slice(0, 8000) });
+        for (const [id, entry] of Object.entries(book.entries)) if (!entry.disable && entry.content) result.push({ id: `book:${name}:${id}`, label: `${name} · ${entry.comment || id}`, text: String(entry.content) });
     }
-    return result.slice(0, 300);
+    return result;
 }
 export function validateCandidates(data, allowedSources, generated = false) {
     if (!Array.isArray(data?.items)) throw new Error('Модель вернула неверный формат списка.');

@@ -1,10 +1,11 @@
+import { sourceBudget, sourceBatches } from './source-budget.js';
 import { healthInstruction } from './prompt.js';
 import { pageDraft, pageChanges } from './page-edit.js';
 import { healthState, medicalStatus } from './health-state.js';
 import { familyTraits, drawGenome, freshProfile, normalize, ruleFrom, clone, clamp, replay, applyEvent, pregnancyAt, ageAt, summary, inheritedRisk, randomAt, GENETIC_TRAITS, FACTORS, ZONES } from './engine.js';
 import { sources, requestJSON, validateCandidates } from './integration.js';
 import { cardCandidates, generateTraits } from './core.js';
-import { captureMessages, messageOptions, replayText, restoreRecord, saveBackup, storyKey } from './persistence.js';
+import { enableInfectionGuard, captureMessages, messageOptions, replayText, restoreRecord, saveBackup, storyKey } from './persistence.js';
 import { view, connectionOptions } from './views.js';
 
 const KEY = 'quietHealthJournal', PROMPT = 'quiet_health_journal', CLOCK = 'quiet_health_clock';
@@ -50,6 +51,7 @@ function loadStory(allowEmpty = false) {
         record.options.priorManualThrough = c.chat?.at(-1)?.extra?.quietHealthId;
         record.options.manualIllness = false;
     }
+    enableInfectionGuard(record,c.chat || [],uid);
     assignIds();
     if (!record.options.illnessSince && !record.options.legacyIllnessMessages) record.options.legacyIllnessMessages = messages().map(m => m.id);
     for (const p of people()) if (!Object.hasOwn(record.base, p.key)) {
@@ -153,15 +155,7 @@ async function fillProfile() {
     try {
         const list = await sources(ctx(), card, bookChoice ? [bookChoice] : []);
         if (!list.length) throw Error('В карточке и связанных источниках нет текста.');
-        const items = [], batches = []; let batch = [], size = 0;
-        for (const source of list) {
-            for (let start = 0; start < source.text.length; start += settings.sourceLimit) {
-                const part = {...source, text:source.text.slice(start,start+settings.sourceLimit)};
-                if (batch.length && size+part.text.length > settings.sourceLimit) { batches.push(batch); batch=[]; size=0; }
-                batch.push(part); size+=part.text.length;
-            }
-        }
-        if (batch.length) batches.push(batch);
+        const items=[], batches=sourceBatches(list,settings.sourceLimit);
         for (const group of batches) {
             if (owner !== target || story !== record) return;
             const result = await requestJSON(ctx(), settings.connection, 'Извлеки только явно указанные факты о выбранном персонаже. Верни {"items":[{"field":"conditions|allergies|intolerances|family|notes","text":"один краткий факт по-русски","source":"точный id источника","rule":"migraine|asthma|allergy|dermatitis|panic или пусто"}]}. family только для прямо названных наследственных особенностей, склонностей и черт внешности. Для явно указанного носительства используй точные записи «Носительство варианта CFTR» или «Носительство варианта HBB» при соответствующем гене. Не выводи наследственность из одиночного диагноза. Пропускай отрицания и гипотезы. Дополнительно верни age числом и menstruates, canConceive как boolean только если прямо указаны. Не угадывай по имени или полу.', {character:subject.name,sources:group});
@@ -337,7 +331,7 @@ async function click(e) {
             case 'pregnancy-manual': { if (!(ageAt(p, world.day) >= 18)) throw new Error('Укажите взрослый возраст персонажа.'); const g = pregnancyAt(p, world.day); editor = { kind: 'pregnancy', weeks: g?.conceptionWeek ?? 0, days: g?.conceptionRemainder || 0 }; break; }
             case 'pregnancy-end': if (confirm('Убрать беременность из текущего состояния? Запись можно отменить в журнале.')) patch({ lastChildGenome:p.pregnancy.childGenome, pregnancy: { ...p.pregnancy, active: false, pending:null, known: false, findings: '', parent: '', childGenome: null } }, 'Завершена беременность вручную'); break;
             case 'exposure': if (!p.cycle.enabled || !p.pregnancy.enabled || !(ageAt(p, world.day) >= 18)) throw new Error('Включите цикл и игровой шанс; укажите взрослый возраст.'); else if (confirm('Учесть завершённый эпизод с попаданием спермы и возможностью зачатия? Один эпизод добавляйте только один раз.')) addOperation({ type: 'exposure', who: target, id: uid(), unprotected: true, conceptionPossible: true, completed:true, semenExposure:true }, 'Репродуктивный эпизод'); break;
-            case 'template': { const base = normalize(p); base.injuries = []; base.factors = {}; base.age = p.age === '' ? '' : String(ageAt(p, world.day)); base.ageDay = 0; base.lastChildGenome = null; base.observations = {}; base.moodlets=[]; base.recoveryIds=[]; base.pregnancy.findings = ''; base.pregnancy.parent = ''; base.pregnancy.childGenome = null; base.pregnancy.active = false; base.pregnancy.known = false; base.exposureIds = []; base.cycle.startDay = 0; base.rules.forEach(r => { r.active = false; r.hazard = 0; r.episode = 0; r.recovered = 0; r.treatmentDay = -1; r.rollDay = -1; r.complicated = false; }); settings.profiles[target] = base; save(); notify('Постоянная база сохранена для новых чатов.'); break; }
+            case 'template': { const base = normalize(p); base.injuries = []; base.factors = {}; base.age = p.age === '' ? '' : String(ageAt(p, world.day)); base.ageDay = 0; base.lastChildGenome = null; base.observations = {}; base.moodlets=[]; base.recoveryIds=[]; base.infectionExposures=[]; base.pregnancy.findings = ''; base.pregnancy.parent = ''; base.pregnancy.childGenome = null; base.pregnancy.active = false; base.pregnancy.known = false; base.exposureIds = []; base.cycle.startDay = 0; base.rules.forEach(r => { r.active = false; r.hazard = 0; r.episode = 0; r.recovered = 0; r.treatmentDay = -1; r.rollDay = -1; r.complicated = false; }); settings.profiles[target] = base; save(); notify('Постоянная база сохранена для новых чатов.'); break; }
             case 'sources': { const owner = target, story = record; busy = true; render(); try { const list = await sources(ctx(), person()?.card, bookChoice ? [bookChoice] : []); if (owner === target && story === record) { sourceList = list; chosenSources = new Set(list.map((_, i) => i)); proposals = []; candidatesOwner = owner; notify(`Источников: ${list.length}. Исключите записи о других персонажах.`); } } finally { busy = false; } break; }
             case 'ai-scan': await ai(false); return;
             case 'ai-genetics': await ai(true); return;
@@ -426,7 +420,7 @@ async function change(e) {
         else if (el.dataset.source !== undefined) { const i = Number(el.dataset.source); if (el.checked) chosenSources.add(i); else chosenSources.delete(i); return; }
         else if (el.dataset.proposalField !== undefined) { proposals[Number(el.dataset.proposalField)].field = el.value; return; }
         else if (el.dataset.field) { editField(el); if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type !== 'checkbox')) { notify('Сохранено'); return; } }
-        else if (el.dataset.setting) { settings[el.dataset.setting] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value; settings.limit = clamp(settings.limit, 300, 6000, 1400); settings.sourceLimit = clamp(settings.sourceLimit, 1000, 30000, 12000); save(); syncPrompt(); }
+        else if (el.dataset.setting) { if(el.dataset.setting==='sourceLimit') sourceBudget(el.value); settings[el.dataset.setting] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value; settings.limit = clamp(settings.limit, 300, 6000, 1400); settings.sourceLimit = sourceBudget(settings.sourceLimit); save(); syncPrompt(); }
         else if (el.dataset.option) { record.options[el.dataset.option] = el.type === 'checkbox' ? el.checked : clamp(el.value, .1, 3, 1); recalc(); save(); }
         else if (el.id === 'qh-file') {
             const file = el.files[0], owner = target, story = record; if (!file) return;
@@ -436,6 +430,7 @@ async function change(e) {
             if (!confirm(`Заменить состояние «${person()?.name}»? Отменить можно в журнале.`)) return;
             const p = normalize(data.profile), delta = world.day - (Number(data.day) || 0);
             for (const obs of [...Object.values(p.observations),...p.moodlets]) {obs.day += delta;obs.until += delta;}
+            for(const exposure of p.infectionExposures) {exposure.at+=delta;exposure.ready+=delta;exposure.until+=delta;}
             p.ageDay += delta; p.cycle.startDay += delta; p.pregnancy.atDay += delta; p.injuries.forEach(i => i.start += delta); p.rules.forEach(r => { r.onset += delta; if (r.until !== null) r.until += delta; r.recovered += delta; }); for (const k of Object.keys(p.factors)) p.factors[k] += delta;
             patch(p, 'Импортировано досье'); notify('Импортировано.');
         } else return;
@@ -481,6 +476,7 @@ async function init() {
     if (!demo) { try { scriptModule = await import('../../../../script.js'); } catch { /* Fallback to persona name on older versions. */ } }
     settings = ctx().extensionSettings[KEY] ||= {};
     for (const [k, v] of Object.entries({ profiles: {}, genomes: {}, chatBackups: {}, theme: 'paper', accent: '', fontSize: 14, density: 'compact', connection: '', enabled: true, limit: 1400, sourceLimit: 12000, position: null })) if (settings[k] === undefined) settings[k] = v;
+    try {settings.sourceLimit=sourceBudget(settings.sourceLimit);} catch {settings.sourceLimit=12000;}
     if (settings.theme === 'rose') { settings.theme='paper'; settings.accent=''; }
     settings.roseRevision = true;
     loadStory();

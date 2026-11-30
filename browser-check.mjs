@@ -161,7 +161,7 @@ await evaluate("localStorage.removeItem('qh-host-case')");
 // Exercise the real extension entry point using the host API contract and a deterministic provider.
 await send('Page.addScriptToEvaluateOnNewDocument',{source:`
   window.scanCalls=0;
-  const host={extensionPrompts:{},setExtensionPrompt(key,value){this.extensionPrompts[key]={value};},chatId:'integration-test',chatMetadata:{},chat:[],characterId:0,name1:'Игрок',characters:[{name:'Алекс',avatar:'a',data:{description:'У Алекса мигрень.',character_book:{entries:[{content:'Алекс реагирует на пыльцу.'}]}}}],extensionSettings:{connectionManager:{profiles:[{id:'test',name:'Тест'}]}},ConnectionManagerRequestService:{async sendRequest(id,messages){window.scanCalls++; const data=JSON.parse(messages[1].content); if(data.sources.length!==2) throw Error('Both sources required'); return {content:JSON.stringify({items:[{field:'conditions',text:'Мигрень',source:data.sources[0].id,rule:'migraine'},{field:'allergies',text:'Пыльца',source:data.sources[1].id}]})};}}};const saved=JSON.parse(localStorage.getItem('qh-host-case') || 'null');
+  const host={extensionPrompts:{},setExtensionPrompt(key,value){this.extensionPrompts[key]={value};},chatId:'integration-test',chatMetadata:{},chat:[],characterId:0,name1:'Игрок',characters:[{name:'Алекс',avatar:'a',data:{description:'У Алекса мигрень.',character_book:{entries:[{content:'Алекс реагирует на пыльцу.'}]}}}],extensionSettings:{connectionManager:{profiles:[{id:'test',name:'Тест'}]}},ConnectionManagerRequestService:{async sendRequest(id,messages){window.scanCalls++; const data=JSON.parse(messages[1].content);window.lastScanSize=data.sources.reduce((n,s)=>n+s.text.length,0); if(data.sources.length!==2) throw Error('Both sources required'); return {content:JSON.stringify({items:[{field:'conditions',text:'Мигрень',source:data.sources[0].id,rule:'migraine'},{field:'allergies',text:'Пыльца',source:data.sources[1].id}]})};}}};const saved=JSON.parse(localStorage.getItem('qh-host-case') || 'null');
   if (saved) {host.chat=saved.chat;host.chatMetadata=saved.metadata;host.extensionSettings=saved.settings;}
   host.saveChat=host.saveMetadataDebounced=host.saveSettingsDebounced=()=>localStorage.setItem('qh-host-case',JSON.stringify({chat:host.chat,metadata:host.chatMetadata,settings:host.extensionSettings}));
   const handlers={};
@@ -172,6 +172,16 @@ await send('Page.addScriptToEvaluateOnNewDocument',{source:`
 await send('Page.reload');await pause(500);await click('#qh-launch');await click('[data-tab="settings"]');await value('[data-setting=connection]','test');await click('[data-action=fill]');await pause(150);await click('[data-tab="dossier"]');
 assert(await evaluate("window.scanCalls===1 && document.querySelector('[data-field=conditions]').value==='Мигрень' && document.querySelector('[data-field=allergies]').value==='Пыльца'"),'one click fills two fields from card and lorebook');
 await click('[data-tab=settings]');await click('[data-action=fill]');await pause(150);await click('[data-tab=dossier]');assert(await evaluate("document.querySelector('[data-field=conditions]').value==='Мигрень'"),'repeat scan preserves a single copy');
+await click('[data-tab=settings]');await value('[data-setting=sourceLimit]','150001');
+assert(await evaluate("!document.querySelector('[data-setting=sourceLimit]').hasAttribute('max')"),'source budget input has no maximum');
+await evaluate("window.healthHost.characters[0].data.description='A'.repeat(70000)+'Мигрень';window.healthHost.saveChat()");
+await send('Page.reload');await pause(500);await click('#qh-launch');await click('[data-tab=settings]');
+assert(await evaluate("document.querySelector('[data-setting=sourceLimit]').value==='150001'"),'large custom source budget persists after reload');
+await evaluate("window.healthHost.characters[0].data.description='A'.repeat(70000)+'Мигрень'");
+await click('[data-action=fill]');await pause(150);
+assert(await evaluate("window.lastScanSize>70000"),'fill request receives full long card without hidden text truncation');
+await click('[data-tab=dossier]');
+
 
 await value('[data-field=age]','25');
 await click('[data-tab=cycle]');await click('[data-field="cycle.enabled"]');
@@ -251,6 +261,16 @@ await tap('.qh-mood-details>summary');
 assert(await evaluate("{const t=document.querySelector('.qh-mood-list').textContent;t.includes('Бессонная ночь') && t.includes('Поездка') && t.includes('Выраженное') && t.includes('4 ч')}"),'touch opens moodlet cause strength and remaining time');
 assert(await evaluate("document.querySelector('.qh-now').scrollWidth<=document.querySelector('.qh-now').clientWidth+1"),'expanded moodlets fit mobile width');
 await captureSheet('moodlets-mobile');
+const beforeNeutral=await evaluate("[...document.querySelectorAll('.qh-mood-card')].map(e=>e.textContent).join('|')");
+await evaluate(`{
+const h=window.healthHost;
+h.chat.push({name:'Алекс',send_date:'neutral-reply',mes:'Алекс смотрит в окно.<!--QH:'+JSON.stringify({v:3,day:0,timeQuote:'',events:[{type:'status',who:'char:a',field:'physical',code:'well'},{type:'status',who:'char:a',field:'mental',code:'calm'}]})+'-->'});
+window.healthEmit('MESSAGE_RECEIVED');
+h.chat.push({name:'Алекс',send_date:'repeat-symptom',mes:'Продолжение сцены.<!--QH:'+JSON.stringify({v:4,day:0,timeQuote:'',events:[{type:'status',who:'char:a',field:'physical',code:'nausea',hours:.25}]})+'-->'});
+window.healthEmit('MESSAGE_RECEIVED');
+}`);
+assert(await evaluate("[...document.querySelectorAll('.qh-mood-card')].map(e=>e.textContent).join('|')")===beforeNeutral,'new neutral and repeated RP replies retain symptoms causes and deadlines');
+
 assert(await evaluate("window.healthHost.extensionPrompts.quiet_health_clock.value.includes('recovery:') && !window.healthHost.extensionPrompts.quiet_health_clock.value.includes('semenExposure')"),'real entrypoint injects compact applicable event modules');
 await evaluate("{const h=window.healthHost;h.chat[0].mes=h.chat[0].mes.split('<!--')[0];h.chat[0].extra={};window.healthEmit('MESSAGE_RECEIVED');h.saveChat();}");
 await send('Page.reload');await pause(500);await click('#qh-launch');await click('[data-tab=dossier]');
@@ -270,7 +290,17 @@ assert(await evaluate("document.querySelector('.qh-mood-card .qh-strength').text
 const supported=await evaluate("document.querySelector('.qh-mood-card').textContent");
 await evaluate("window.healthEmit('MESSAGE_RECEIVED')");
 assert(await evaluate("document.querySelector('.qh-mood-card').textContent")===supported,'rerender never reapplies recovery');
-assert(errors.length===0,'no browser exceptions after moodlet scenarios');
+
+await evaluate(`{
+const h=window.healthHost;h.chatId='river-check';h.chatMetadata={};h.chat=[];window.healthEmit('CHAT_CHANGED');
+const text='Алекс ехал в машине с открытым окном мимо реки.';
+h.chat.push({name:'Алекс',send_date:'river-drive',mes:text+'<!--QH:'+JSON.stringify({v:4,day:0,timeQuote:'',events:[{type:'factor',who:'char:a',factor:'infection',route:'respiratory',quote:text},{type:'condition',who:'char:a',kind:'cold',name:'Респираторная инфекция',action:'start',quote:text}]})+'-->'});
+window.healthEmit('MESSAGE_RECEIVED');
+}`);
+await click('[data-tab=dossier]');
+assert(await evaluate("document.querySelector('.qh-now').textContent.includes('36,6') && !document.querySelector('.qh-mood-card')"),'drive past river with open window cannot cause respiratory infection');
+assert(await evaluate("window.healthHost.chatMetadata.quietHealthJournal.options.infectionGuard===true"),'new chats enable guarded infection simulation');
+assert(errors.length===0,'no browser exceptions after moodlet and infection scenarios');
 ws.close();
 
 

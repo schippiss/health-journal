@@ -13,13 +13,22 @@ export function observedIntensity(obs,day) {
 }
 export function statusObservation(p,event,day,source,text) {
  const manual=source==='manual';
- const modern=event.moodlet===true && !manual;
- const hours=modern ? bounded(event.hours,.25,72,MOOD_DEFAULTS[text] || 24) : 24;
- const obs={text,origin:manual?'manual':'rp',day,until:day+hours/24,intensity:modern?Math.round(bounded(event.intensity,1,3,2)):2,cause:modern && event.quote ? String(event.cause || '').trim().slice(0,140) : ''};
  p.moodlets ||= [];
- const clear=manual || text==='Хорошее самочувствие' || text==='Спокойствие' || !modern;
- if(clear) p.moodlets=p.moodlets.filter(m=>m.field!==event.field);
- if(modern && Object.hasOwn(MOOD_DEFAULTS,text)) {
+ const previous=p.observations[event.field];
+ const neutral=text==='Хорошее самочувствие' || text==='Спокойствие';
+ // An RP status is an observation, never a full replacement of the profile.
+ if(!manual && previous && previous.until>day && Object.hasOwn(MOOD_DEFAULTS,previous.text) && previous.text!==text && !p.moodlets.some(m=>m.field===event.field && m.text===previous.text)) p.moodlets.push({...previous,field:event.field});
+ const modern=!manual && (event.moodlet===true || p.moodlets.length>0);
+ const existing=p.moodlets.find(m=>m.field===event.field && m.text===text && m.until>day);
+ const hours=modern ? bounded(event.hours,.25,72,MOOD_DEFAULTS[text] || 24) : 24;
+ let obs={text,origin:manual?'manual':'rp',day,until:day+hours/24,intensity:modern?Math.round(bounded(event.intensity,1,3,2)):2,cause:modern && event.quote ? String(event.cause || '').trim().slice(0,140) : ''};
+ if(manual) p.moodlets=p.moodlets.filter(m=>m.field!==event.field);
+ else if(existing) {
+    // Repeating an ongoing symptom does not restart or shorten its clock.
+    obs={...existing,intensity:typeof event.intensity==='number'?Math.round(bounded(event.intensity,1,3,existing.intensity)):existing.intensity,cause:obs.cause || existing.cause};
+    delete obs.field;
+ }
+ if(modern && !neutral && Object.hasOwn(MOOD_DEFAULTS,text)) {
     p.moodlets=p.moodlets.filter(m=>m.until>day && !(m.field===event.field && m.text===text));
     p.moodlets.push({...obs,field:event.field});
     p.moodlets=p.moodlets.slice(-30);

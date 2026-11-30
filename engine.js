@@ -1,3 +1,5 @@
+import {resolvedSymptom, establishedInfection, infectionNameKind, explicitRecovery} from './clinical-evidence.js';
+import {infectionRule, infectionWindow, registerContact} from './infection-policy.js';
 import { statusObservation, observationUntil, applyRecovery, MOOD_DEFAULTS, moodDuration } from './moodlets.js';
 import { medicalStatus, healthState } from './health-state.js';
 import { sceneStatuses } from './scene.js';
@@ -53,7 +55,7 @@ export const clone = v => JSON.parse(JSON.stringify(v));
 export function hash(value) { let h = 2166136261; for (const c of String(value)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); return (h ^ (h >>> 16)) >>> 0; }
 export const randomAt = key => (hash(key) + .5) / 4294967296;
 export const threshold = key => -Math.log(1 - randomAt(key));
-export function freshProfile() { return { age: '', ageDay: 0, sex: 'neutral', conditions: '', allergies: '', intolerances: '', genome: null, lastChildGenome: null, observations: {}, moodlets: [], recoveryIds: [], family: '', traits: '', notes: '', injuries: [], rules: [], factors: {}, cycle: { enabled: false, length: 28, bleeding: 5, startDay: 0, symptoms: '' }, pregnancy: { enabled: false, active: false, gestationDays: 0, atDay: 0, known: false, chance: .2 }, exposureIds: [] }; }
+export function freshProfile() { return { age: '', ageDay: 0, sex: 'neutral', conditions: '', allergies: '', intolerances: '', genome: null, lastChildGenome: null, observations: {}, moodlets: [], recoveryIds: [], infectionExposures: [], family: '', traits: '', notes: '', injuries: [], rules: [], factors: {}, cycle: { enabled: false, length: 28, bleeding: 5, startDay: 0, symptoms: '' }, pregnancy: { enabled: false, active: false, gestationDays: 0, atDay: 0, known: false, chance: .2 }, exposureIds: [] }; }
 export function normalize(value = {}) {
     const p = freshProfile(); if (!value || typeof value !== 'object') return p;
     for (const k of ['conditions', 'allergies', 'intolerances', 'traits', 'notes', 'family']) p[k] = str(value[k]);
@@ -63,6 +65,7 @@ export function normalize(value = {}) {
     }
     p.moodlets=(Array.isArray(value.moodlets)?value.moodlets:[]).filter(m=>m && ['physical','mental'].includes(m.field) && Object.hasOwn(MOOD_DEFAULTS,medicalStatus(m.field,m.text))).slice(-30).map(m=>({field:m.field,text:medicalStatus(m.field,m.text),origin:'rp',day:clamp(m.day,0,1000000),until:clamp(observationUntil(m),0,1000003),intensity:Math.round(clamp(m.intensity,1,3,2)),cause:str(m.cause,140)}));
     p.recoveryIds=(Array.isArray(value.recoveryIds)?value.recoveryIds:[]).filter(id=>typeof id==='string').slice(-200).map(id=>id.slice(0,550));
+    p.infectionExposures=(Array.isArray(value.infectionExposures)?value.infectionExposures:[]).filter(e=>e && infectionRule(e.kind) && Number.isFinite(e.ready) && Number.isFinite(e.until) && e.until>e.ready).slice(-200).map(e=>({id:str(e.id,550),kind:e.kind,at:clamp(e.at,0,1000000),ready:clamp(e.ready,0,1000030),until:clamp(e.until,0,1000060)}));
     p.lastChildGenome = Array.isArray(value.lastChildGenome) ? value.lastChildGenome.filter(x=>typeof x==='string').slice(0,30) : null;
     p.genome = Array.isArray(value.genome) ? [...new Set(value.genome.filter(x => typeof x === 'string' && (Object.hasOwn(GENETIC_TRAITS, x) || /^custom:.{1,100}$/.test(x))).slice(0, 30))] : null;
     p.age = value.age !== '' && value.age != null && Number.isFinite(Number(value.age)) ? String(Math.round(clamp(value.age, 0, 9999))) : '';
@@ -131,9 +134,10 @@ export function advance(world, to, options = {}) {
                 if ((options.manualIllness && world.manualIllness !== false) || !r.enabled || options[r.category] === false || ((r.category === 'dangerous' || r.category === 'fatal') && !options[r.category])) break;
                 if (r.recovered && cursor < r.recovered + 2) { cursor = Math.min(to, r.recovered + 2); continue; }
                 const expiries = Object.values(p.factors).filter(t => t > cursor);
-                const end = Math.min(to, ...expiries);
-                let rate = r.rate;
-                for (const factor of r.triggers) if ((p.factors[factor] || 0) > cursor) rate = rate * 2.5 + (factor === 'infection' ? .09 : factor === 'allergen' ? .2 : .008);
+                const exposure=options.infectionGuard && infectionRule(r.kind)?infectionWindow(p,r.kind,cursor):null;
+                const end = Math.min(to, ...expiries,...(exposure?.boundaries || []));
+                let rate = exposure?(exposure.active?r.rate+(r.kind==='cold'?.09:.04):0):r.rate;
+                for (const factor of r.triggers) if ((!exposure || exposure.active) && !(exposure && factor==='infection') && (p.factors[factor] || 0) > cursor) rate = rate * 2.5 + (factor === 'infection' ? .09 : factor === 'allergen' ? .2 : .008);
                 if ((p.factors.rest || 0) > cursor) rate *= .5;
                 rate *= inheritedRisk(p.genome, r.kind);
                 rate *= clamp(options.intensity, .1, 3, 1);
@@ -193,6 +197,14 @@ export function applyEvent(world, event, options = {}, source = 'manual') {
     }
     if (event.type === 'status' && ['physical','mental','temperature'].includes(event.field)) {
         const text = medicalStatus(event.field,event.code || event.text);
+        if(event.action==='resolved') {
+            if(text && (source==='manual' || resolvedSymptom(text,event.quote))) {
+                p.moodlets=p.moodlets.filter(m=>!(m.field===event.field && m.text===text));
+                if(p.observations[event.field]?.text===text) delete p.observations[event.field];
+                log(world,event.who,text+' · прошло');
+            }
+            return;
+        }
         if (text) {
             if (p.observations[event.field]?.text !== text) log(world,event.who,text);
             p.observations[event.field] = statusObservation(p,event,world.day,source,text);
@@ -218,7 +230,12 @@ export function applyEvent(world, event, options = {}, source = 'manual') {
         const findings = (p.pregnancy.findings || '').split('\n').filter(Boolean);
         if (finding && !findings.includes(finding)) p.pregnancy.findings = [...findings,finding].join('\n').slice(0,2000);
     }
-    if (event.type === 'factor' && Object.hasOwn(FACTORS, event.factor)) { p.factors[event.factor] = world.day + clamp(event.days, .05, 30, 1); log(world, event.who, `${FACTORS[event.factor]}: ${event.days || 1} дн.`); }
+    if (event.type === 'factor' && Object.hasOwn(FACTORS, event.factor)) {
+        if(options.infectionGuard && event.factor==='infection') {
+            if(registerContact(p,event,world.day,source)) log(world,event.who,'Учтён контакт с источником инфекции');
+            return;
+        }
+        p.factors[event.factor] = Math.max(p.factors[event.factor] || 0,world.day + clamp(event.days, .05, 30, 1)); log(world, event.who, `${FACTORS[event.factor]}: ${event.days || 1} дн.`); }
     if (event.type === 'injury' && Object.hasOwn(ZONES, event.zone) && typeof event.text === 'string' && event.text.trim()) {
         const id = str(event.id, 100) || `${source}:injury`;
         if (p.injuries.some(i => i.id === id) || p.injuries.length >= 60) return;
@@ -353,8 +370,15 @@ export function replay(record, messages, options = {}) {
                     const quote = str(e.quote, 500).trim();
                     if (validClock) advance(world, clamp(e.at, world.day, marker.day, marker.day), options);
                     if (e.type === 'condition' || e.type === 'fact') {
+                        if(options.infectionGuard && e.type==='condition' && e.action==='recover' && (!cited(quote) || !explicitRecovery(quote))) return;
+                        if(options.infectionGuard && e.type==='condition' && e.action==='start') {
+                            const known=world.profiles[e.who]?.rules.find(r=>r.id===e.rule || (e.name && r.name.toLowerCase()===String(e.name).toLowerCase()));
+                            const kind=infectionRule(known?.kind)?known.kind:infectionRule(e.kind)?e.kind:infectionNameKind(e.name);
+                            if(infectionRule(kind) && (!cited(quote) || !establishedInfection(kind,quote))) return;
+                        }
                         if (!quote || cited(quote)) recordSceneHealth(world, { ...e, quote }, `${id}:${n}`);
                     } else {
+                        if(options.infectionGuard && e.type==='healed' && (!cited(quote) || !explicitRecovery(quote,true))) return;
                         if(e.type==='recovery' && (marker.version<4 || !cited(quote))) return;
                         if (e.type==='exposure' && marker.version>=3 && !cited(quote)) return;
                         if (e.type==='gestation' && e.action==='ended' && (!cited(quote) || !['birth','loss','termination'].includes(e.outcome))) return;
