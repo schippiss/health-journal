@@ -8,7 +8,7 @@ export function pageValues(p,day,tab) {
         const term=pregnancyAt(p,day);
         Object.assign(values,{'pregnancy.active':p.pregnancy.active,'pregnancy.findings':p.pregnancy.findings || '',parent:p.pregnancy.parent || '',weeks:String(term?.conceptionWeek || 0),days:String(term?.conceptionRemainder || 0)});
     } else {
-        Object.assign(values,{age:String(ageAt(p,day)),gender:p.gender,sex:p.sex});
+        Object.assign(values,{age:String(ageAt(p,day)),height:p.height || '',gender:p.gender,sex:p.sex});
         for(const field of textFields) values[field]=p[field];
         p.injuries.forEach((i,n)=>Object.assign(values,{['injury.'+n+'.text']:i.text,['injury.'+n+'.zone']:i.zone,['injury.'+n+'.healed']:i.healed,['injury.'+n+'.remove']:false}));
         Object.assign(values,{newInjuryText:'',newInjuryZone:'chest',newInjurySeverity:'mild'});
@@ -51,10 +51,11 @@ export function pageChanges(draft,p,day,who) {
             if(changed('parent')) patch.pregnancy.parent=values.parent;
         }
     } else {
-        for(const key of ['age','gender','sex',...textFields]) if(changed(key)) {
+        for(const key of ['age','height','gender','sex',...textFields]) if(changed(key)) {
             verify(key);
             patch[key]=String(values[key]).trim().slice(0,4000);
         }
+        if(changed('height') && values.height!=='' && !(Number(values.height)>0 && Number(values.height)<=350)) throw Error('Рост должен быть в пределах 1–350 см.');
         if(changed('age')) {
             if(values.age!=='' && (!Number.isInteger(Number(values.age)) || Number(values.age)<0 || Number(values.age)>9999)) throw Error('Возраст должен быть целым числом от 0 до 9999.');
             patch.ageDay=day;

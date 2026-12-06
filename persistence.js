@@ -105,3 +105,19 @@ export function enableInfectionGuard(record,chat,makeId) {
  record.options.infectionGuard=true;
  record.infectionGuardRevision=1;
 }
+
+/** Regeneration may replace the whole assistant message, including its id and swipe_info. */
+export function replySlot(ctx) {
+    const chat = ctx.chat || [], index = chat.length - 1, last = chat[index];
+    const id = last?.extra?.quietHealthId;
+    if (!id || last.is_user || last.is_system) return null;
+    return {key:storyKey(ctx), index, id, name:last.name, previous:chat[index-1]?.extra?.quietHealthId};
+}
+export function restoreReplySlot(ctx, slot) {
+    if (!slot || slot.key !== storyKey(ctx) || ctx.chat.length !== slot.index + 1) return false;
+    const message = ctx.chat[slot.index];
+    if (message.is_user || message.is_system || message.name !== slot.name || ctx.chat[slot.index-1]?.extra?.quietHealthId !== slot.previous) return false;
+    message.extra ||= {};
+    message.extra.quietHealthId = slot.id;
+    return true;
+}

@@ -5,7 +5,7 @@ import { healthState, medicalStatus } from './health-state.js';
 import { familyTraits, drawGenome, freshProfile, normalize, ruleFrom, clone, clamp, replay, applyEvent, pregnancyAt, ageAt, summary, inheritedRisk, randomAt, GENETIC_TRAITS, FACTORS, ZONES } from './engine.js';
 import { sources, requestJSON, validateCandidates } from './integration.js';
 import { cardCandidates, generateTraits } from './core.js';
-import { enableInfectionGuard, captureMessages, messageOptions, replayText, restoreRecord, saveBackup, storyKey } from './persistence.js';
+import { replySlot, restoreReplySlot, enableInfectionGuard, captureMessages, messageOptions, replayText, restoreRecord, saveBackup, storyKey } from './persistence.js';
 import { view, connectionOptions } from './views.js';
 
 const KEY = 'quietHealthJournal', PROMPT = 'quiet_health_journal', CLOCK = 'quiet_health_clock';
@@ -14,12 +14,14 @@ let demoData = {}; try { if (demo) demoData = JSON.parse(localStorage.getItem('q
 function persistDemo() { localStorage.setItem('qh-demo-v2', JSON.stringify(demoData)); }
 const demoCtx = { extensionSettings: demoData.settings ||= {}, chatMetadata: demoData.metadata ||= {}, chat: demoData.chat ||= [], chatId: 'demo', characterId: 0, name1: 'Ваша персона', characters: [{ name: 'Алекс', avatar: 'alex.png', data: { description: 'Алексу 28 лет. У него мигрень, особенно после недосыпа.', personality: 'Спокойный, любит ботанику.', character_book: { entries: [{ name: 'Аллергии Алекса', content: 'Алекс реагирует на пыльцу берёзы: слезятся глаза и появляется насморк.' }] } } }], getWorldInfoNames: () => ['Демонстрационный лорбук'], loadWorldInfo: async () => ({ entries: { 1: { comment: 'Заметки о персонаже', content: 'После недосыпа у Алекса иногда болит голова.' } } }), extensionPrompts: {}, setExtensionPrompt(key, value) { this.extensionPrompts[key] = { value }; }, saveSettingsDebounced: persistDemo, saveMetadataDebounced: persistDemo, saveChat: persistDemo };
 const ctx = () => demo ? demoCtx : globalThis.SillyTavern?.getContext();
-let scriptModule, settings, record, world, panel, launch, target = '', tab = 'dossier', zone = 'chest', back = false, busy = false, notice = '', sourceList = [], chosenSources = new Set(), proposals = [], candidatesOwner = '', bookChoice = '', editor = null, saveTimer, activeStory = null;
+let scriptModule, settings, record, world, panel, launch, target = '', tab = 'overview', period = 7, zone = '', back = false, busy = false, notice = '', sourceList = [], chosenSources = new Set(), proposals = [], candidatesOwner = '', bookChoice = '', editor = null, saveTimer, activeStory = null;
+let lastReply = null, replacingReply = null;
+let overview = {kind:'',id:'',metric:'temperature',point:null}, overviewOwner;
 const uid = () => crypto.randomUUID();
 function people() {
     const c = ctx(), group = c.groups?.find(g => String(g.id) === String(c.groupId));
     const chars = group ? (c.characters || []).filter(ch => group.members?.includes(ch.avatar)) : c.characters?.[c.characterId] ? [c.characters[c.characterId]] : [];
-    return [...chars.map(ch => ({ key: `char:${ch.avatar || ch.name}`, name: ch.name, card: ch })), { key: `user:${scriptModule?.user_avatar || c.name1 || 'User'}`, name: c.name1 || 'Вы', user: true }, ...(c.chatMetadata?.[KEY]?.customPeople || []).map(p => ({ ...p, custom: true }))];
+    return [...chars.map(ch => ({ key: `char:${ch.avatar || ch.name}`, name: ch.name, card: ch, avatarUrl: !demo && ch.avatar && ch.avatar !== "none" ? "/characters/"+encodeURIComponent(ch.avatar) : "" })), { key: `user:${scriptModule?.user_avatar || c.name1 || 'User'}`, name: c.name1 || 'Вы', user: true, avatarUrl: (scriptModule?.user_avatar || c.userAvatar || c.user_avatar) ? '/User Avatars/'+encodeURIComponent(scriptModule?.user_avatar || c.userAvatar || c.user_avatar) : '' }, ...(c.chatMetadata?.[KEY]?.customPeople || []).map(p => ({ ...p, custom: true }))];
 }
 const person = () => people().find(p => p.key === target);
 const current = () => world?.profiles[target];
@@ -52,13 +54,15 @@ function loadStory(allowEmpty = false) {
         record.options.manualIllness = false;
     }
     enableInfectionGuard(record,c.chat || [],uid);
+    if (replacingReply) restoreReplySlot(c, replacingReply);
     assignIds();
+    lastReply = replySlot(c);
     if (!record.options.illnessSince && !record.options.legacyIllnessMessages) record.options.legacyIllnessMessages = messages().map(m => m.id);
     for (const p of people()) if (!Object.hasOwn(record.base, p.key)) {
         const legacy = settings.profiles?.[p.key] || (p.user && settings.profiles?.[`user:${c.name1}`]);
         record.base[p.key] = normalize(legacy || freshProfile());
         if (Array.isArray(settings.genomes[p.key])) record.base[p.key].genome = settings.genomes[p.key];
-        if (demo && !legacy && !p.user) { record.base[p.key].sex = 'male'; record.base[p.key].age = '28'; record.base[p.key].conditions = 'Мигрень после недосыпа.'; record.base[p.key].allergies = 'Пыльца берёзы'; record.base[p.key].rules = [ruleFrom('migraine', 'demo-migraine')]; }
+        if (demo && !legacy && !p.user) { record.base[p.key].sex = 'male'; record.base[p.key].gender = 'male'; record.base[p.key].age = '28'; record.base[p.key].conditions = 'Мигрень после недосыпа.'; record.base[p.key].allergies = 'Пыльца берёзы'; record.base[p.key].rules = [ruleFrom('migraine', 'demo-migraine')]; }
     }
     if (!people().some(p => p.key === target)) target = people()[0]?.key || '';
     for (const { key } of people()) {
@@ -108,16 +112,19 @@ function render() {
     const nameScroll = panel.querySelector('.qh-name-tabs')?.scrollLeft || 0;
     const scroll = panel.querySelector('.qh-content')?.scrollTop || 0;
     const shellScroll = panel.querySelector('.qh-shell')?.scrollTop || 0;
+    if (['cycle','pregnancy'].includes(tab) && current()?.gender==='male') tab='overview';
     if (tab === 'pregnancy' && !(current()?.pregnancy.active || current()?.pregnancy.enabled || current()?.cycle.enabled)) tab='dossier';
     const geneticsOpen = panel.querySelector('.qh-genetics')?.open;
     const blanksOpen = panel.querySelector('.qh-blank-fields')?.open;
     const moodsOpen=panel.querySelector('.qh-mood-details')?.open;
     const cycleOpen = panel.querySelector('.qh-cycle-strip')?.open;
     const injuryOpen = panel.querySelector('.qh-injury-form')?.open;
+    if(overviewOwner!==activeStory+'|'+target) {overview={kind:'',id:'',metric:'temperature',point:null}; overviewOwner=activeStory+'|'+target;}
+    panel.dataset.page=tab;
     panel.dataset.theme = settings.theme; panel.dataset.density = settings.density;
     panel.style.setProperty('--qh-size', `${clamp(settings.fontSize, 13, 20, 14)}px`);
     if (/^#[a-f\d]{6}$/i.test(settings.accent || '')) panel.style.setProperty('--qh-accent', settings.accent); else panel.style.removeProperty('--qh-accent');
-    panel.innerHTML = view({ p: current(), world, people: people(), target, tab, zone, back, notice, editor, ctx: ctx(), settings, record, sourceList, chosenSources, proposals, busy, bookChoice, names: names(), messages: tab === 'history' ? messages() : [] });
+    panel.innerHTML = view({ p: current(), world, people: people(), overview, target, tab, period, zone:zone || current()?.injuries.find(i=>!i.healed)?.zone || 'chest', back, notice, editor, ctx: ctx(), settings, record, sourceList, chosenSources, proposals, busy, bookChoice, names: names(), messages: tab === 'history' ? messages() : [] });
     panel.querySelector('.qh-name-tabs').scrollLeft=nameScroll;
     panel.querySelector('.qh-content').scrollTop = scroll;
     panel.querySelector('.qh-shell').scrollTop = shellScroll;
@@ -240,11 +247,45 @@ async function scanRoleplay() {
     }
 }
 async function click(e) {
-    const el = e.target.closest('button,[data-zone]'); if (!el) return;
+    const el = e.target.closest('button,[data-zone],[data-md-point]'); if (!el) return;
     try {
         if(editor?.kind==='page' && (el.dataset.tab || el.dataset.person || ['person-add','genome'].includes(el.dataset.action))) {notify('Сохраните правки или нажмите «Отмена».');return;}
-        if (el.dataset.tab) { tab = el.dataset.tab; notice = ''; editor = null; render(); panel.querySelector('.qh-content').scrollTop = 0; panel.querySelector('.qh-shell').scrollTop = 0; return; }
-        if (el.dataset.person) { tab = 'dossier'; target = el.dataset.person; sourceList = []; proposals = []; editor = null; notice = ''; render(); panel.querySelector('.qh-name-tabs [aria-selected=true]')?.scrollIntoView({block:'nearest',inline:'nearest'}); panel.querySelector('.qh-shell').scrollTop=0; return; }
+        if(el.hasAttribute('data-md-more')) {
+            const box=el.closest('.md-conditions'), expanded=box.classList.toggle('expanded');
+            el.setAttribute('aria-expanded',String(expanded));
+            el.textContent=expanded?'Свернуть':'Показать все ›';
+            return;
+        }
+        if (el.hasAttribute('data-md-open')) {
+            overview.kind=el.dataset.mdOpen;
+            overview.id=el.dataset.id || '';
+            if(overview.kind==='chart' && ['temperature','pulse'].includes(overview.id)) overview.metric=overview.id;
+            overview.point=null;
+            editor=null;
+            render();
+            panel.querySelector('.qh-content').scrollTop=0;
+            panel.querySelector('.md-detail button')?.focus({preventScroll:true});
+            return;
+        }
+        if(el.hasAttribute('data-md-point')) {overview.point=Number(el.dataset.mdPoint); render(); panel.querySelector('[data-md-point="'+overview.point+'"]')?.focus({preventScroll:true}); return;}
+        if (el.dataset.period) { overview.point=null; period = Number(el.dataset.period); render(); return; }
+        if (el.dataset.tab) { overview.kind=''; tab = el.dataset.tab; if (tab === 'body' && current()?.injuries.length) zone = (current().injuries.find(i=>!i.healed) || current().injuries[0]).zone; notice = ''; editor = null; render(); panel.querySelector('.qh-content').scrollTop = 0; panel.querySelector('.qh-shell').scrollTop = 0; return; }
+        if (el.dataset.person) { tab = 'dossier'; target = el.dataset.person; zone = ''; back = false; sourceList = []; proposals = []; editor = null; notice = ''; render(); panel.querySelector('.qh-name-tabs [aria-selected=true]')?.scrollIntoView({block:'nearest',inline:'nearest'}); panel.querySelector('.qh-shell').scrollTop=0; return; }
+        if (el.dataset.action === 'patient-switch') {
+            const open=panel.classList.toggle('qh-switching');
+            panel.querySelectorAll('[data-action=patient-switch]').forEach(button=>button.setAttribute('aria-expanded',String(open)));
+            if(open) panel.querySelector('.qh-name-tabs [aria-selected=true]')?.focus();
+            return;
+        }
+        panel.classList.remove('qh-switching');
+        if (el.dataset.action === 'toggle-states') {
+            const box = el.closest('.qh-active-box');
+            const open = box.classList.toggle('qh-expanded');
+            el.setAttribute('aria-expanded',String(open));
+            el.textContent = open ? 'Свернуть' : 'Показать все ›';
+            return;
+        }
+        if (el.dataset.facing) { back = el.dataset.facing === 'back'; zone = back ? 'back' : 'chest'; render(); return; }
         if (el.dataset.zone) { zone = el.dataset.zone; render(); const form = panel.querySelector('.qh-injury-form'); if (form) form.open = true; return; }
         if (el.dataset.theme) { settings.theme = el.dataset.theme; settings.accent = ''; save(); render(); return; }
         if (el.dataset.connectionId !== undefined) {
@@ -299,6 +340,22 @@ async function click(e) {
         if (el.dataset.accept !== undefined) { if (candidatesOwner !== target) throw new Error('Результат относится к другому досье.'); const item = proposals[Number(el.dataset.accept)]; patch({ [item.field]: `${p[item.field]}\n${item.text}`.trim().slice(0, 4000) }, 'Добавлено из скана / генерации'); proposals.splice(Number(el.dataset.accept), 1); }
         if (el.dataset.acceptRule !== undefined) { const item = proposals[Number(el.dataset.acceptRule)]; if (p.rules.length >= 30) throw new Error('Лимит 30 правил.'); editor = { kind: 'rule', value: ruleFrom(item.rule, uid()), isNew: true }; }
         switch (el.dataset.action) {
+            case 'measure':
+                tab = 'metrics';
+                editor = {kind:'measure'};
+                break;
+            case 'measure-save': {
+                const temp = panel.querySelector('#qh-temperature'), pulse = panel.querySelector('#qh-pulse');
+                const extra = {};
+                for (const field of panel.querySelectorAll('.qh-editor input')) {
+                    if (!field.reportValidity()) return;
+                    const key = field.id.slice(3);
+                    if (field.value && ['pressure','respiration','saturation'].includes(key)) extra[key] = field.type === 'number' ? field.valueAsNumber : field.value;
+                }
+                addOperation({type:'measurement', who:target, temperature:temp.valueAsNumber, pulse:pulse.value ? pulse.valueAsNumber : null,...extra}, 'Замер показателей');
+                editor = null;
+                break;
+            }
             case 'scan-rp': await scanRoleplay(); return;
             case 'fill': await fillProfile(); return;
             case 'genome': {
@@ -324,6 +381,7 @@ async function click(e) {
             case 'injury': { const text = panel.querySelector('#qh-injury').value.trim(); if (!text) throw new Error('Опишите повреждение.'); if (p.injuries.length >= 60) throw new Error('Лимит 60 повреждений.'); addOperation({ type: 'injury', who: target, id: uid(), zone: panel.querySelector('#qh-zone').value, text, severity: panel.querySelector('#qh-severity').value }, 'Добавлено повреждение'); break; }
             case 'rule-add': { if (p.rules.length >= 30) throw new Error('Лимит 30 правил.'); const kind = panel.querySelector('#qh-rule-kind').value; editor = { kind: 'rule', value: kind === 'custom' ? { ...ruleFrom('migraine', uid()), kind: 'custom', category: 'ordinary', duration: 7, name: '', symptom: '', triggers: [], rate: .01 } : ruleFrom(kind, uid()), isNew: true }; break; }
             case 'editor-cancel': editor = null; break;
+            case 'edit-notes': tab='dossier'; // open the existing patient editor
             case 'page-edit': editor={...pageDraft(p,world.day,tab),owner:target,story:activeStory}; break;
             case 'editor-save': saveEditor(); break;
             case 'advance': { const days = clamp(panel.querySelector('[data-draft="advance"]').value, .01, 3650, 1); addOperation({ type: 'time', day: world.day + days }, `Прошло ${days} дней`); break; }
@@ -331,7 +389,7 @@ async function click(e) {
             case 'pregnancy-manual': { if (!(ageAt(p, world.day) >= 18)) throw new Error('Укажите взрослый возраст персонажа.'); const g = pregnancyAt(p, world.day); editor = { kind: 'pregnancy', weeks: g?.conceptionWeek ?? 0, days: g?.conceptionRemainder || 0 }; break; }
             case 'pregnancy-end': if (confirm('Убрать беременность из текущего состояния? Запись можно отменить в журнале.')) patch({ lastChildGenome:p.pregnancy.childGenome, pregnancy: { ...p.pregnancy, active: false, pending:null, known: false, findings: '', parent: '', childGenome: null } }, 'Завершена беременность вручную'); break;
             case 'exposure': if (!p.cycle.enabled || !p.pregnancy.enabled || !(ageAt(p, world.day) >= 18)) throw new Error('Включите цикл и игровой шанс; укажите взрослый возраст.'); else if (confirm('Учесть завершённый эпизод с попаданием спермы и возможностью зачатия? Один эпизод добавляйте только один раз.')) addOperation({ type: 'exposure', who: target, id: uid(), unprotected: true, conceptionPossible: true, completed:true, semenExposure:true }, 'Репродуктивный эпизод'); break;
-            case 'template': { const base = normalize(p); base.injuries = []; base.factors = {}; base.age = p.age === '' ? '' : String(ageAt(p, world.day)); base.ageDay = 0; base.lastChildGenome = null; base.observations = {}; base.moodlets=[]; base.recoveryIds=[]; base.infectionExposures=[]; base.pregnancy.findings = ''; base.pregnancy.parent = ''; base.pregnancy.childGenome = null; base.pregnancy.active = false; base.pregnancy.known = false; base.exposureIds = []; base.cycle.startDay = 0; base.rules.forEach(r => { r.active = false; r.hazard = 0; r.episode = 0; r.recovered = 0; r.treatmentDay = -1; r.rollDay = -1; r.complicated = false; }); settings.profiles[target] = base; save(); notify('Постоянная база сохранена для новых чатов.'); break; }
+            case 'template': { const base = normalize(p); base.injuries = []; base.factors = {}; base.age = p.age === '' ? '' : String(ageAt(p, world.day)); base.ageDay = 0; base.lastChildGenome = null; base.measurements = []; base.observations = {}; base.moodlets=[]; base.recoveryIds=[]; base.infectionExposures=[]; base.pregnancy.findings = ''; base.pregnancy.parent = ''; base.pregnancy.childGenome = null; base.pregnancy.active = false; base.pregnancy.known = false; base.exposureIds = []; base.cycle.startDay = 0; base.rules.forEach(r => { r.active = false; r.hazard = 0; r.episode = 0; r.recovered = 0; r.treatmentDay = -1; r.rollDay = -1; r.complicated = false; }); settings.profiles[target] = base; save(); notify('Постоянная база сохранена для новых чатов.'); break; }
             case 'sources': { const owner = target, story = record; busy = true; render(); try { const list = await sources(ctx(), person()?.card, bookChoice ? [bookChoice] : []); if (owner === target && story === record) { sourceList = list; chosenSources = new Set(list.map((_, i) => i)); proposals = []; candidatesOwner = owner; notify(`Источников: ${list.length}. Исключите записи о других персонажах.`); } } finally { busy = false; } break; }
             case 'ai-scan': await ai(false); return;
             case 'ai-genetics': await ai(true); return;
@@ -343,6 +401,7 @@ async function click(e) {
         }
         render();
         if (editor) panel.querySelector('.qh-editor')?.scrollIntoView({block:'nearest'});
+        if(el.dataset.action==='edit-notes') panel.querySelector('[data-page-field=notes]')?.focus();
     } catch (error) { busy = false; notify(error.message); render(); }
 }
 function saveEditor() {
@@ -406,6 +465,8 @@ function editField(el) {
     patch(partial, `Правка: ${path}`, `field:${target}:${path}`);
 }
 async function change(e) {
+    if(e.target.matches('[data-md-zone]')) {zone=e.target.value; back=zone==='back'||zone==='buttocks'; render(); panel.querySelector('[data-md-zone]')?.focus({preventScroll:true}); return;}
+    if(e.target.matches('[data-md-metric]')) {overview.metric=e.target.value; overview.point=null; render(); panel.querySelector('[data-md-metric]')?.focus({preventScroll:true}); return;}
     const el = e.target;
     try {
         if (el.id === 'qh-other-parent') {
@@ -450,11 +511,11 @@ function fitViewport() {
     const viewport = window.visualViewport;
     const width = viewport?.width || innerWidth, height = viewport?.height || innerHeight;
     const x = viewport?.offsetLeft || 0, y = viewport?.offsetTop || 0;
-    const mobile = width <= 640 || height <= 500;
+    const mobile = width <= 760 || height <= 500;
     panel.classList.toggle('qh-small-viewport', mobile);
     if (mobile) {
         // Explicit dimensions avoid inherited theme transforms and mobile vh/keyboard clipping.
-        Object.assign(panel.style, { left: `${x + 8}px`, top: `${y + 50}px`, width: `${Math.max(0, width - 16)}px`, height: `${Math.max(0, height - 60)}px`, right: 'auto', bottom: 'auto', transform: 'none' });
+        Object.assign(panel.style, { left: `${x + 8}px`, top: `${y + 5}px`, width: `${Math.max(0, width - 16)}px`, height: `${Math.max(0, height - 10)}px`, right: 'auto', bottom: 'auto', transform: 'none' });
     } else {
         for (const key of ['left', 'top', 'width', 'height', 'right', 'bottom', 'transform']) panel.style.removeProperty(key);
     }
@@ -481,6 +542,9 @@ async function init() {
     settings.roseRevision = true;
     loadStory();
     panel = document.createElement('section'); panel.id = 'qh-panel'; panel.hidden = true; panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Досье здоровья'); document.body.append(panel);
+    panel.addEventListener('error', event => {
+        if (event.target.matches?.('.qh-avatar-frame img')) event.target.remove();
+    }, true);
     panel.addEventListener('click', click); panel.addEventListener('change', change);
     panel.addEventListener('focusout', () => setTimeout(fitViewport, 180));
     panel.addEventListener('toggle', e => {
@@ -493,6 +557,7 @@ async function init() {
     addEventListener('resize', () => panel.querySelectorAll('textarea').forEach(fitText));
     panel.addEventListener('input', e => { if (e.target.tagName === 'TEXTAREA') fitText(e.target); if (e.target.dataset.proposal !== undefined) proposals[Number(e.target.dataset.proposal)].text = e.target.value; if (e.target.dataset.field && e.target.tagName === 'TEXTAREA') editField(e.target); });
     panel.addEventListener('keydown', e => {
+        if(e.target.hasAttribute('data-md-point') && ['Enter',' '].includes(e.key)){e.preventDefault();click(e);return;}
         if (e.target.dataset.person && ['ArrowLeft','ArrowRight'].includes(e.key)) {
             e.preventDefault();
             const tabs=[...panel.querySelectorAll('[data-person]')];
@@ -506,6 +571,18 @@ async function init() {
     const c = ctx(), events = c.eventTypes || c.event_types || {};
     for (const name of ['CHAT_CHANGED', 'CHARACTER_EDITED', 'USER_NAME_CHANGED', 'PERSONA_CHANGED']) if (events[name]) c.eventSource?.on(events[name], () => { sourceList = []; proposals = []; editor = null; notice = ''; if (loadStory() && !panel.hidden) render(); });
     for (const name of ['MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED', 'MESSAGE_SENT', 'USER_MESSAGE_RENDERED', 'MESSAGE_EDITED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED']) if (events[name]) c.eventSource?.on(events[name], () => { if (loadStory(name === 'MESSAGE_DELETED')) { save(); if (!panel.hidden) render(); } });
+    if (events.GENERATION_STARTED) c.eventSource?.on(events.GENERATION_STARTED, (type, _options, dryRun) => {
+        if (!dryRun) replacingReply = type === 'regenerate' || type === 'swipe' ? lastReply : null;
+    });
+    if (events.GENERATION_ENDED) c.eventSource?.on(events.GENERATION_ENDED, () => {
+        // Some hosts render the final token before marking the stream finished.
+        const key = storyKey(ctx());
+        setTimeout(() => {
+            if (storyKey(ctx()) !== key) return;
+            if (loadStory()) { save(); if (!panel.hidden) render(); }
+            replacingReply = null;
+        }, 0);
+    });
     if (events.GENERATION_AFTER_COMMANDS) c.eventSource?.on(events.GENERATION_AFTER_COMMANDS, () => loadStory());
     fitViewport(); save(); if (demo && world) { panel.hidden = false; render(); }
 }

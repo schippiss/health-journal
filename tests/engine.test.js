@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { freshProfile, normalize, ruleFrom, clone, advance, applyEvent, replay, cycleAt, pregnancyAt, summary, parseMarker, userSkip, inheritedRisk, storyDay } from '../engine.js';
+import { freshProfile, normalize, ruleFrom, clone, advance, applyEvent, replay, cycleAt, pregnancyAt, summary, drawGenome, familyTraits, parseMarker, userSkip, inheritedRisk, storyDay } from '../engine.js';
 import { requestJSON, sources, validateCandidates } from '../integration.js';
 const world = () => ({ day: 0, seed: 'stable-test', profiles: { alex: freshProfile() }, log: [] });
 const scene = (id, text, events, day = 0, timeQuote = '') => ({ id, text: text + '<!--QH:' + JSON.stringify({ v: 2, events, day, timeQuote }) + '-->' });
@@ -59,9 +59,9 @@ test('injury persists then heals, severe injuries require manual resolution', ()
 });
 test('pregnancy requires adult enabled profile and qualifying event; onset has no instant symptoms', () => {
     const w = world(), p = w.profiles.alex; p.age = '25'; p.cycle.enabled = true; p.cycle.startDay = -14; p.pregnancy.enabled = true; p.pregnancy.chance = 1;
-    const e = { type: 'exposure', who: 'alex', id: 'once', unprotected: true, conceptionPossible: true };
+    const e = { type: 'exposure', who: 'alex', id: 'once', completed:true, semenExposure:true, unprotected: true, conceptionPossible: true };
     applyEvent(w, { ...e, unprotected: false }); assert.equal(p.pregnancy.active, false);
-    applyEvent(w, e); assert.equal(p.pregnancy.active, true); assert.equal(pregnancyAt(p, 0).symptomsPossible, false);
+    applyEvent(w, e); assert.equal(p.pregnancy.active, false); assert.ok(p.pregnancy.pending); advance(w,8); assert.equal(p.pregnancy.active, true); assert.equal(pregnancyAt(p, 0).symptomsPossible, false);
     assert.equal(summary(w, { alex: 'Алекс' }).includes('Беременность'), false);
     assert.equal(pregnancyAt(p, 20).symptomsPossible, true);
     const before = clone(p); applyEvent(w, e); assert.deepEqual(p, before);
@@ -163,4 +163,23 @@ test('custom conditions keep blank symptoms and source scans accept dietary rest
 test('sources include selected books and omit disabled entries; source references checked', async () => {
     const s = await sources({ loadWorldInfo: async () => ({ entries: { a: { content: 'Астма', comment: 'История' }, b: { disable: true, content: 'Скрыто' } } }) }, { data: { description: 'Мигрень', extensions: { world: 'Книга' } } }); assert.equal(s.length, 2);
     const items = validateCandidates({ items: [{ field: 'conditions', text: 'Астма', source: 'invented' }] }, s); assert.match(items[0].source, /не подтверждён/);
+});
+
+test('observations follow the scene and edits without an extra request', () => {
+    const base = {base:{a:{},b:{}}}, options = {names:{a:'Алекс',b:'Лена'},autoEvents:true};
+    const messages=[{id:'m',text:'Алекс устал. Температура Лены 38,2. Алекс тревожится.'},{id:'u',user:true,speaker:'b',text:'У меня температура 38,2.'}];
+    const observed = replay(base,messages,options).profiles;
+    assert.equal(observed.a.observations.mental.text,'Тревога');
+    assert.equal(observed.b.observations.temperature.text,'38,2 °C');
+    assert.deepEqual(replay(base,[],options).profiles.a.observations,{});
+    assert.deepEqual(replay(base,[{id:'m',text:'Если Алекс устал?'}],options).profiles.a.observations,{});
+});
+test('prenatal findings and carrier inheritance survive replay', () => {
+    const record={base:{a:{age:'25',cycle:{enabled:true},pregnancy:{enabled:true}}}};
+    const m=scene('m','Обследование',[{type:'gestation',who:'a',action:'confirmed',weeks:12},{type:'fetal',who:'a',text:'Особенность на УЗИ'}]);
+    const p=replay(record,[m],{autoEvents:true}).profiles.a;
+    assert.equal(pregnancyAt(p,0).week,12); assert.equal(cycleAt(p,0),null); assert.equal(p.pregnancy.findings,'Особенность на УЗИ');
+    const results=Array.from({length:1000},(_,i)=>drawGenome(String(i),[['carrier'],['carrier']]));
+    for (const [key,low,high] of [['carrier',400,600],['expressed',170,330]]) {const n=results.filter(g=>g.includes(key)).length;assert.ok(n>low && n<high);}
+    assert.deepEqual(familyTraits(normalize({family:'Веснушки'})),['freckles']);
 });

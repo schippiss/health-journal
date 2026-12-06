@@ -55,6 +55,14 @@ export const clone = v => JSON.parse(JSON.stringify(v));
 export function hash(value) { let h = 2166136261; for (const c of String(value)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); return (h ^ (h >>> 16)) >>> 0; }
 export const randomAt = key => (hash(key) + .5) / 4294967296;
 export const threshold = key => -Math.log(1 - randomAt(key));
+function extraVitals(value) {
+    const out = {};
+    if (/^\d{2,3}\/\d{2,3}$/.test(value.pressure || '')) out.pressure = value.pressure;
+    for (const [key, max] of [['respiration',150],['saturation',100]]) {
+        if (Number.isInteger(value[key]) && value[key] >= 1 && value[key] <= max) out[key] = value[key];
+    }
+    return out;
+}
 export function freshProfile() { return { age: '', ageDay: 0, sex: 'neutral', conditions: '', allergies: '', intolerances: '', genome: null, lastChildGenome: null, observations: {}, moodlets: [], recoveryIds: [], infectionExposures: [], family: '', traits: '', notes: '', injuries: [], rules: [], factors: {}, cycle: { enabled: false, length: 28, bleeding: 5, startDay: 0, symptoms: '' }, pregnancy: { enabled: false, active: false, gestationDays: 0, atDay: 0, known: false, chance: .2 }, exposureIds: [] }; }
 export function normalize(value = {}) {
     const p = freshProfile(); if (!value || typeof value !== 'object') return p;
@@ -66,9 +74,11 @@ export function normalize(value = {}) {
     p.moodlets=(Array.isArray(value.moodlets)?value.moodlets:[]).filter(m=>m && ['physical','mental'].includes(m.field) && Object.hasOwn(MOOD_DEFAULTS,medicalStatus(m.field,m.text))).slice(-30).map(m=>({field:m.field,text:medicalStatus(m.field,m.text),origin:'rp',day:clamp(m.day,0,1000000),until:clamp(observationUntil(m),0,1000003),intensity:Math.round(clamp(m.intensity,1,3,2)),cause:str(m.cause,140)}));
     p.recoveryIds=(Array.isArray(value.recoveryIds)?value.recoveryIds:[]).filter(id=>typeof id==='string').slice(-200).map(id=>id.slice(0,550));
     p.infectionExposures=(Array.isArray(value.infectionExposures)?value.infectionExposures:[]).filter(e=>e && infectionRule(e.kind) && Number.isFinite(e.ready) && Number.isFinite(e.until) && e.until>e.ready).slice(-200).map(e=>({id:str(e.id,550),kind:e.kind,at:clamp(e.at,0,1000000),ready:clamp(e.ready,0,1000030),until:clamp(e.until,0,1000060)}));
+    p.measurements = (Array.isArray(value.measurements) ? value.measurements : []).filter(m => m && Number.isFinite(m.day) && Number.isFinite(m.temperature) && m.temperature >= 30 && m.temperature <= 44 && (m.pulse == null || Number.isInteger(m.pulse) && m.pulse > 0 && m.pulse <= 300)).slice(-365).map(m=>({day:m.day,temperature:m.temperature,pulse:m.pulse ?? null,...extraVitals(m)}));
     p.lastChildGenome = Array.isArray(value.lastChildGenome) ? value.lastChildGenome.filter(x=>typeof x==='string').slice(0,30) : null;
     p.genome = Array.isArray(value.genome) ? [...new Set(value.genome.filter(x => typeof x === 'string' && (Object.hasOwn(GENETIC_TRAITS, x) || /^custom:.{1,100}$/.test(x))).slice(0, 30))] : null;
     p.age = value.age !== '' && value.age != null && Number.isFinite(Number(value.age)) ? String(Math.round(clamp(value.age, 0, 9999))) : '';
+    p.height = value.height !== '' && Number(value.height)>0 && Number(value.height)<=350 ? String(Number(value.height)) : '';
     p.ageDay = clamp(value.ageDay, 0, 1000000); p.sex = ['male', 'female', 'neutral'].includes(value.sex) ? value.sex : 'neutral';
     p.gender = ['male', 'female', 'unknown'].includes(value.gender) ? value.gender : 'unknown';
     p.injuries = (Array.isArray(value.injuries) ? value.injuries : []).filter(x => x && Object.hasOwn(ZONES, x.zone)).slice(0, 60).map((x, i) => ({ id: str(x.id, 100) || `injury-${i}`, zone: x.zone, text: str(x.text, 500), quote: str(x.quote, 500), severity: ['mild', 'medium', 'severe'].includes(x.severity) ? x.severity : 'mild', healed: !!x.healed, start: clamp(x.start, 0, 1000000), duration: x.duration === null ? null : clamp(x.duration, .1, 3650, 7) }));
@@ -98,7 +108,7 @@ export function pregnancyAt(p, day) {
     const conceptionDays = Math.max(0,days-14);
     return { conceptionDays, conceptionWeek:Math.floor(conceptionDays/7), conceptionRemainder:Math.floor(conceptionDays%7), days, week, remainder: Math.floor(days % 7), remaining: Math.max(0, 280 - Math.floor(days)), stage, symptomsPossible: days >= 28 };
 }
-function log(world, who, text) { world.log.push({ day: world.day, who, text }); if (world.log.length > 400) world.log.shift(); }
+function log(world, who, text, related) { world.log.push({ day: world.day, who, text, ...(related && {related}) }); if (world.log.length > 400) world.log.shift(); }
 export function advance(world, to, options = {}) {
     to = Number(to); if (!Number.isFinite(to) || to < world.day || to - world.day > 3650) return false;
     const from = world.day;
@@ -125,11 +135,11 @@ export function advance(world, to, options = {}) {
                     if (options.manualIllness && world.manualIllness !== false && r.complication && !r.complicated && r.treatmentDay < 0 &&
                         randomAt(`${world.seed}:${who}:${r.id}:${r.episode}:complication`) < r.complicationChance / 100) {
                         r.complicated = true; r.until = cursor + 2;
-                        world.day = cursor; log(world, who, `${r.name}: ${r.complication}`);
+                        world.day = cursor; log(world, who, `${r.name}: ${r.complication}`, {rule:r.id});
                         continue;
                     }
                     r.active = false; r.recovered = cursor;
-                    world.day = cursor; log(world, who, `${r.name}: ${r.category === 'chronic' ? 'ремиссия' : 'восстановление'}`); continue;
+                    world.day = cursor; log(world, who, `${r.name}: ${r.category === 'chronic' ? 'ремиссия' : 'восстановление'}`, {rule:r.id}); continue;
                 }
                 if ((options.manualIllness && world.manualIllness !== false) || !r.enabled || options[r.category] === false || ((r.category === 'dangerous' || r.category === 'fatal') && !options[r.category])) break;
                 if (r.recovered && cursor < r.recovered + 2) { cursor = Math.min(to, r.recovered + 2); continue; }
@@ -144,11 +154,11 @@ export function advance(world, to, options = {}) {
                 const remaining = threshold(`${world.seed}:${who}:${r.id}:${r.episode}`) - r.hazard;
                 if (rate > 0 && remaining <= rate * (end - cursor)) {
                     cursor += Math.max(0, remaining / rate); r.hazard = 0; r.episode++; r.treatmentDay = -1; r.complicated = false; r.active = true; r.onset = cursor; r.until = r.duration === null ? null : cursor + r.duration;
-                    world.day = cursor; log(world, who, `${r.name}: ${r.category === 'chronic' ? 'обострение' : 'начало'}`);
+                    world.day = cursor; log(world, who, `${r.name}: ${r.category === 'chronic' ? 'обострение' : 'начало'}`, {rule:r.id});
                 } else { r.hazard += rate * (end - cursor); cursor = end; }
             }
         }
-        for (const injury of p.injuries) if (!injury.healed && injury.duration !== null && injury.start + injury.duration <= to) { injury.healed = true; world.day = Math.max(from, injury.start + injury.duration); log(world, who, `Зажило: ${injury.text}`); }
+        for (const injury of p.injuries) if (!injury.healed && injury.duration !== null && injury.start + injury.duration <= to) { injury.healed = true; world.day = Math.max(from, injury.start + injury.duration); log(world, who, `Зажило: ${injury.text}`, {injury:injury.id}); }
     }
     world.day = to; return true;
 }
@@ -179,12 +189,12 @@ export function applyEvent(world, event, options = {}, source = 'manual') {
         if (event.action === 'treat' && rule.active && rule.treatmentDay !== roll) {
             rule.treatmentDay = roll;
             if (rule.until !== null) rule.until = world.day + Math.max(0, rule.until - world.day) / 2;
-            log(world, event.who, `${rule.name}: лечение${event.treatment ? ` (${str(event.treatment, 160)})` : ''}`);
+            log(world, event.who, `${rule.name}: лечение${event.treatment ? ` (${str(event.treatment, 160)})` : ''}`, {rule:rule.id});
         }
         if (event.action === 'start' && !rule.active) {
             rule.active = true; rule.onset = world.day; rule.until = rule.duration === null ? null : world.day + rule.duration;
             rule.treatmentDay = -1; rule.complicated = false; rule.episode++;
-            log(world, event.who, `${rule.name}: начало эпизода`);
+            log(world, event.who, `${rule.name}: начало эпизода`, {rule:rule.id});
         }
         if (event.action === 'roll' && !rule.active && rule.rollDay !== roll && options[rule.category] !== false) {
             rule.rollDay = roll;
@@ -192,8 +202,17 @@ export function applyEvent(world, event, options = {}, source = 'manual') {
             const probability = 1 - Math.exp(-(rule.rate + (exposure ? .1 : 0)) * clamp(options.intensity, .1, 3, 1) * clamp(event.inheritedRisk, 1, 1.5, 1));
             if (randomAt(`${world.seed}:${event.who}:${rule.id}:${roll}`) < probability) {
                 applyEvent(world, { ...event, action: 'start' }, options);
-            } else log(world, event.who, `${rule.name}: эпизод не начался`);
+            } else log(world, event.who, `${rule.name}: эпизод не начался`, {rule:rule.id});
         }
+    }
+    if (event.type === 'measurement' && source === 'manual') {
+        const {temperature, pulse} = event;
+        if (!Number.isFinite(temperature) || temperature < 30 || temperature > 44 || !(pulse == null || Number.isInteger(pulse) && pulse > 0 && pulse <= 300)) return;
+        p.measurements ||= [];
+        p.measurements.push({day: world.day, temperature, pulse: pulse ?? null,...extraVitals(event)});
+        p.measurements = p.measurements.slice(-365);
+        applyEvent(world, {type:'status', who:event.who, field:'temperature', text:String(temperature)}, options, source);
+        log(world, event.who, 'Замер показателей', {sample:{...p.measurements.at(-1)}});
     }
     if (event.type === 'status' && ['physical','mental','temperature'].includes(event.field)) {
         const text = medicalStatus(event.field,event.code || event.text);
@@ -240,7 +259,7 @@ export function applyEvent(world, event, options = {}, source = 'manual') {
         const id = str(event.id, 100) || `${source}:injury`;
         if (p.injuries.some(i => i.id === id) || p.injuries.length >= 60) return;
         const severity = ['mild', 'medium', 'severe'].includes(event.severity) ? event.severity : 'mild';
-        p.injuries.push({ id, zone: event.zone, text: str(event.text, 500), quote: str(event.quote, 500), severity, healed: false, start: world.day, duration: severity === 'severe' ? null : clamp(event.duration, .1, 3650, severity === 'medium' ? 14 : 5) }); log(world, event.who, `Травма: ${event.text.slice(0, 120)}`);
+        p.injuries.push({ id, zone: event.zone, text: str(event.text, 500), quote: str(event.quote, 500), severity, healed: false, start: world.day, duration: severity === 'severe' ? null : clamp(event.duration, .1, 3650, severity === 'medium' ? 14 : 5) }); log(world, event.who, `Травма: ${event.text.slice(0, 120)}`, {injury:id});
     }
     if (event.type === 'injuryEdit' && source === 'manual') {
         const index = p.injuries.findIndex(i => i.id === event.injury);
@@ -259,7 +278,7 @@ export function applyEvent(world, event, options = {}, source = 'manual') {
     }
     if (event.type === 'healed') {
         const injury = p.injuries.find(i => i.id === event.injury && !i.healed);
-        if (injury) { injury.healed = true; log(world, event.who, `Зажило: ${injury.text}`); }
+        if (injury) { injury.healed = true; log(world, event.who, `Зажило: ${injury.text}`, {injury:injury.id}); }
     }
     if (event.type === 'exposure' && p.gender !== 'male' && p.pregnancy.enabled && !p.pregnancy.active && ageAt(p, world.day) >= 18 && event.unprotected === true && event.conceptionPossible === true) {
         const id = str(event.episode || event.id, 100) || source;
@@ -313,7 +332,7 @@ function recordSceneHealth(world, e, source) {
     }
     if (!rule || !['start', 'treat', 'recover'].includes(e.action)) return;
     if (e.action === 'recover') {
-        if (rule.active) { rule.active = false; rule.recovered = world.day; log(world, e.who, `${rule.name}: выздоровление по РП`); }
+        if (rule.active) { rule.active = false; rule.recovered = world.day; log(world, e.who, `${rule.name}: выздоровление по РП`, {rule:rule.id}); }
     } else applyEvent(world, { type: 'illness', who: e.who, rule: rule.id, action: e.action, treatment: str(e.treatment,160) });
 }
 export function userSkip(text) {
