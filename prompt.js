@@ -8,8 +8,9 @@ export function healthInstruction(world,names,options) {
  if(!options.autoEvents) return lines.concat('Keep events empty.').join('\n');
  lines.push('Characters '+JSON.stringify(names)+'. Read the latest user turn + reply. Record new established medical facts once, attributed to the affected person. Skip negation, hypotheticals, memories, plans and activities. Never invent diagnoses from symptoms. quote means exact words from this exchange; never display quotes in the card. Events are chronological; optional at is absolute event day within a time skip.');
  lines.push(
- 'Every event has who (character key), type and the fields below. Text in Russian.',
+ 'Each event: who (key), type, fields below. Text in Russian.',
  'status: field=physical, code=well|fatigue|weakness|nausea|headache|dizziness|pain|fever|chills|breathless|cramps|itching|insomnia; or field=mental, code=calm|anxiety|distress|panic|low|irritability|exhaustion. Optional intensity=1..3, hours only if established; cause only if explicitly linked in quote. Report changes, not a replacement snapshot: omitted symptoms remain active. Multiple symptoms may coexist; calm/well never clears other symptoms. Use action=resolved with the symptom code and quote only when that specific symptom explicitly ends. Repeated mention does not reset its timer. For explicitly stated temperature only: field=temperature,text="38.2"; otherwise tracker calculates it.',
+ 'magic: code=enchanted (чары)|curse (порча)|hex (проклятие),action=start|resolved,quote. Only established effects or actual removal.',
  'recovery: kind=sleep|rest|support,completed=true,hours=actual duration,episode=stable id,quote. Only a completed rest/sleep or received emotional support, never lying down, intentions or offered help. Omit when duration is unknown. Never repeat an episode.',
  'injury: zone=head|chest|abdomen|back|buttocks|leftArm|rightArm|leftLeg|rightLeg,text,severity=mild|medium|severe; optional duration in days. Include user-stated injuries; avoid existing duplicates.',
  'healed: injury=existing id,quote of actual healing. Never infer recovery from silence.',

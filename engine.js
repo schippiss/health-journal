@@ -1,6 +1,6 @@
 import {resolvedSymptom, establishedInfection, infectionNameKind, explicitRecovery} from './clinical-evidence.js';
 import {infectionRule, infectionWindow, registerContact} from './infection-policy.js';
-import { statusObservation, observationUntil, applyRecovery, MOOD_DEFAULTS, moodDuration } from './moodlets.js';
+import { MAGIC_STATES, statusObservation, observationUntil, applyRecovery, MOOD_DEFAULTS, moodDuration } from './moodlets.js';
 import { medicalStatus, healthState } from './health-state.js';
 import { sceneStatuses } from './scene.js';
 // All probabilities are fictional roleplay settings, not clinical estimates.
@@ -63,33 +63,70 @@ function extraVitals(value) {
     }
     return out;
 }
-export function freshProfile() { return { age: '', ageDay: 0, sex: 'neutral', conditions: '', allergies: '', intolerances: '', genome: null, lastChildGenome: null, observations: {}, moodlets: [], recoveryIds: [], infectionExposures: [], family: '', traits: '', notes: '', injuries: [], rules: [], factors: {}, cycle: { enabled: false, length: 28, bleeding: 5, startDay: 0, symptoms: '' }, pregnancy: { enabled: false, active: false, gestationDays: 0, atDay: 0, known: false, chance: .2 }, exposureIds: [] }; }
+export function freshProfile() { return { age: '', ageDay: 0, sex: 'neutral', conditions: '', allergies: '', intolerances: '', genome: null, lastChildGenome: null, observations: {}, moodlets: [], magic: [], recoveryIds: [], infectionExposures: [], family: '', traits: '', notes: '', injuries: [], rules: [], factors: {}, cycle: { enabled: false, length: 28, bleeding: 5, startDay: 0, symptoms: '' }, pregnancy: { enabled: false, active: false, gestationDays: 0, atDay: 0, known: false, chance: .2 }, exposureIds: [] }; }
 export function normalize(value = {}) {
     const p = freshProfile(); if (!value || typeof value !== 'object') return p;
     for (const k of ['conditions', 'allergies', 'intolerances', 'traits', 'notes', 'family']) p[k] = str(value[k]);
     for (const field of ['temperature','physical','mental']) {
         const obs = value.observations?.[field];
-        if (obs && medicalStatus(field,obs.text)) p.observations[field] = {text: medicalStatus(field,obs.text), origin:obs.origin==='manual'?'manual':'rp', day: clamp(obs.day,0,1000000), until:clamp(observationUntil(obs),0,1000003), intensity:Math.round(clamp(obs.intensity,1,3,2)),cause:str(obs.cause,140)};
+        if (obs && medicalStatus(field,obs.text)) p.observations[field] = {text: medicalStatus(field,obs.text), origin:obs.origin==='manual'?'manual':'rp', day: clamp(obs.day, -1000000, 1000000, 0), until:clamp(observationUntil(obs), -1000000, 1000003, 0), intensity:Math.round(clamp(obs.intensity,1,3,2)),cause:str(obs.cause,140)};
     }
-    p.moodlets=(Array.isArray(value.moodlets)?value.moodlets:[]).filter(m=>m && ['physical','mental'].includes(m.field) && Object.hasOwn(MOOD_DEFAULTS,medicalStatus(m.field,m.text))).slice(-30).map(m=>({field:m.field,text:medicalStatus(m.field,m.text),origin:'rp',day:clamp(m.day,0,1000000),until:clamp(observationUntil(m),0,1000003),intensity:Math.round(clamp(m.intensity,1,3,2)),cause:str(m.cause,140)}));
+    p.moodlets=(Array.isArray(value.moodlets)?value.moodlets:[]).filter(m=>m && ['physical','mental'].includes(m.field) && Object.hasOwn(MOOD_DEFAULTS,medicalStatus(m.field,m.text))).slice(-30).map(m=>({field:m.field,text:medicalStatus(m.field,m.text),origin:'rp',day:clamp(m.day, -1000000, 1000000, 0),until:clamp(observationUntil(m), -1000000, 1000003, 0),intensity:Math.round(clamp(m.intensity,1,3,2)),cause:str(m.cause,140)}));
+    p.magic=Object.keys(MAGIC_STATES).filter(code=>Array.isArray(value.magic) && value.magic.includes(code));
     p.recoveryIds=(Array.isArray(value.recoveryIds)?value.recoveryIds:[]).filter(id=>typeof id==='string').slice(-200).map(id=>id.slice(0,550));
-    p.infectionExposures=(Array.isArray(value.infectionExposures)?value.infectionExposures:[]).filter(e=>e && infectionRule(e.kind) && Number.isFinite(e.ready) && Number.isFinite(e.until) && e.until>e.ready).slice(-200).map(e=>({id:str(e.id,550),kind:e.kind,at:clamp(e.at,0,1000000),ready:clamp(e.ready,0,1000030),until:clamp(e.until,0,1000060)}));
+    p.infectionExposures=(Array.isArray(value.infectionExposures)?value.infectionExposures:[]).filter(e=>e && infectionRule(e.kind) && Number.isFinite(e.ready) && Number.isFinite(e.until) && e.until>e.ready).slice(-200).map(e=>({id:str(e.id,550),kind:e.kind,at:clamp(e.at, -1000000, 1000000, 0),ready:clamp(e.ready, -1000000, 1000030, 0),until:clamp(e.until, -1000000, 1000060, 0)}));
     p.measurements = (Array.isArray(value.measurements) ? value.measurements : []).filter(m => m && Number.isFinite(m.day) && Number.isFinite(m.temperature) && m.temperature >= 30 && m.temperature <= 44 && (m.pulse == null || Number.isInteger(m.pulse) && m.pulse > 0 && m.pulse <= 300)).slice(-365).map(m=>({day:m.day,temperature:m.temperature,pulse:m.pulse ?? null,...extraVitals(m)}));
     p.lastChildGenome = Array.isArray(value.lastChildGenome) ? value.lastChildGenome.filter(x=>typeof x==='string').slice(0,30) : null;
     p.genome = Array.isArray(value.genome) ? [...new Set(value.genome.filter(x => typeof x === 'string' && (Object.hasOwn(GENETIC_TRAITS, x) || /^custom:.{1,100}$/.test(x))).slice(0, 30))] : null;
     p.age = value.age !== '' && value.age != null && Number.isFinite(Number(value.age)) ? String(Math.round(clamp(value.age, 0, 9999))) : '';
     p.height = value.height !== '' && Number(value.height)>0 && Number(value.height)<=350 ? String(Number(value.height)) : '';
-    p.ageDay = clamp(value.ageDay, 0, 1000000); p.sex = ['male', 'female', 'neutral'].includes(value.sex) ? value.sex : 'neutral';
+    p.ageDay = clamp(value.ageDay, -1000000, 1000000, 0); p.sex = ['male', 'female', 'neutral'].includes(value.sex) ? value.sex : 'neutral';
     p.gender = ['male', 'female', 'unknown'].includes(value.gender) ? value.gender : 'unknown';
-    p.injuries = (Array.isArray(value.injuries) ? value.injuries : []).filter(x => x && Object.hasOwn(ZONES, x.zone)).slice(0, 60).map((x, i) => ({ id: str(x.id, 100) || `injury-${i}`, zone: x.zone, text: str(x.text, 500), quote: str(x.quote, 500), severity: ['mild', 'medium', 'severe'].includes(x.severity) ? x.severity : 'mild', healed: !!x.healed, start: clamp(x.start, 0, 1000000), duration: x.duration === null ? null : clamp(x.duration, .1, 3650, 7) }));
+    p.injuries = (Array.isArray(value.injuries) ? value.injuries : []).filter(x => x && Object.hasOwn(ZONES, x.zone)).slice(0, 60).map((x, i) => ({ id: str(x.id, 100) || `injury-${i}`, zone: x.zone, text: str(x.text, 500), quote: str(x.quote, 500), severity: ['mild', 'medium', 'severe'].includes(x.severity) ? x.severity : 'mild', healed: !!x.healed, start: clamp(x.start, -1000000, 1000000, 0), duration: x.duration === null ? null : clamp(x.duration, .1, 3650, 7) }));
     p.rules = (Array.isArray(value.rules) ? value.rules : []).filter(x => x && (x.kind === 'custom' || Object.hasOwn(RULES, x.kind))).slice(0, 30).map((x, i) => {
         const def = RULES[x.kind] || { name: 'Своё заболевание', category: 'ordinary', rate: .01, duration: 7, triggers: [], symptom: '' };
-        return { id: str(x.id, 100) || `rule-${i}`, kind: x.kind, name: str(x.name, 120) || def.name, category: ['ordinary', 'chronic', 'dangerous', 'fatal'].includes(x.category) ? x.category : def.category, rate: clamp(x.rate, 0, 1, def.rate), duration: x.duration === null ? null : clamp(x.duration, .05, 3650, def.duration ?? 7), triggers: (Array.isArray(x.triggers) ? x.triggers : def.triggers).filter(t => Object.hasOwn(FACTORS, t)), symptom: typeof x.symptom === 'string' ? str(x.symptom, 500) : def.symptom, enabled: x.enabled !== false, hazard: clamp(x.hazard, 0, 1000000), episode: Math.round(clamp(x.episode, 0, 1000000)), active: !!x.active, onset: clamp(x.onset, 0, 1000000), until: x.until === null ? null : clamp(x.until, 0, 1000000), recovered: clamp(x.recovered, 0, 1000000), treatmentDay: clamp(x.treatmentDay, -1, 1000000, -1), rollDay: clamp(x.rollDay, -1, 1000000, -1), complication: str(x.complication, 120), complicationChance: clamp(x.complicationChance, 0, 100, 0), complicated: !!x.complicated };
+        return { id: str(x.id, 100) || `rule-${i}`, kind: x.kind, name: str(x.name, 120) || def.name, category: ['ordinary', 'chronic', 'dangerous', 'fatal'].includes(x.category) ? x.category : def.category, rate: clamp(x.rate, 0, 1, def.rate), duration: x.duration === null ? null : clamp(x.duration, .05, 3650, def.duration ?? 7), triggers: (Array.isArray(x.triggers) ? x.triggers : def.triggers).filter(t => Object.hasOwn(FACTORS, t)), symptom: typeof x.symptom === 'string' ? str(x.symptom, 500) : def.symptom, enabled: x.enabled !== false, hazard: clamp(x.hazard, 0, 1000000), episode: Math.round(clamp(x.episode, 0, 1000000)), active: !!x.active, onset: clamp(x.onset, -1000000, 1000000, 0), until: x.until === null ? null : clamp(x.until, -1000000, 1000000, 0), recovered: clamp(x.recovered, -1000000, 1000000, 0), treatmentDay: clamp(x.treatmentDay, -1, 1000000, -1), rollDay: clamp(x.rollDay, -1, 1000000, -1), complication: str(x.complication, 120), complicationChance: clamp(x.complicationChance, 0, 100, 0), complicated: !!x.complicated };
     });
     const c = value.cycle || {}; p.cycle = { enabled: !!c.enabled, length: Math.round(clamp(c.length, 15, 60, 28)), bleeding: Math.round(clamp(c.bleeding, 1, 12, 5)), startDay: clamp(c.startDay, -1000000, 1000000, 0), symptoms: str(c.symptoms, 500) };
-    const g = value.pregnancy || {}; p.pregnancy = { pending: g.pending && Number.isFinite(g.pending.at) ? {at:clamp(g.pending.at,0,1000000), resolve:clamp(g.pending.resolve,0,1000000), success:!!g.pending.success, parent:str(g.pending.parent,160), id:str(g.pending.id,160)} : null, lastExposure: Number.isFinite(g.lastExposure)?g.lastExposure:null, findings: str(g.findings,2000), parent: str(g.parent,160), childGenome: Array.isArray(g.childGenome) ? g.childGenome.filter(x => typeof x === 'string').slice(0,30) : null, enabled: !!g.enabled, active: !!g.active, gestationDays: clamp(g.gestationDays, 0, 350), atDay: clamp(g.atDay, 0, 1000000), known: !!g.known, chance: clamp(g.chance, 0, 1, .2) };
+    const g = value.pregnancy || {}; p.pregnancy = { pending: g.pending && Number.isFinite(g.pending.at) ? {at:clamp(g.pending.at, -1000000, 1000000, 0), resolve:clamp(g.pending.resolve, -1000000, 1000000, 0), success:!!g.pending.success, parent:str(g.pending.parent,160), id:str(g.pending.id,160)} : null, lastExposure: Number.isFinite(g.lastExposure)?g.lastExposure:null, findings: str(g.findings,2000), parent: str(g.parent,160), childGenome: Array.isArray(g.childGenome) ? g.childGenome.filter(x => typeof x === 'string').slice(0,30) : null, enabled: !!g.enabled, active: !!g.active, gestationDays: clamp(g.gestationDays, 0, 350), atDay: clamp(g.atDay, -1000000, 1000000, 0), known: !!g.known, chance: clamp(g.chance, 0, 1, .2) };
     for (const [k, v] of Object.entries(value.factors || {})) if (Object.hasOwn(FACTORS, k)) p.factors[k] = clamp(v, 0, 1000000);
     p.exposureIds = (Array.isArray(value.exposureIds) ? value.exposureIds : []).filter(x => typeof x === 'string').slice(-500);
+    return p;
+}
+export function profileForNewChat(profile, day) {
+    const base=normalize(profile), defaults=freshProfile();
+    for(const key of ['injuries','factors','observations','moodlets','magic','recoveryIds','exposureIds','infectionExposures','lastChildGenome']) base[key]=defaults[key];
+    base.measurements=[];
+    base.age=base.age===''?'':String(ageAt(base,day));
+    base.ageDay=0;
+    base.cycle.startDay=0;
+    base.pregnancy={...defaults.pregnancy,enabled:base.pregnancy.enabled,chance:base.pregnancy.chance};
+    for(const rule of base.rules) Object.assign(rule,{active:false,hazard:0,episode:0,onset:0,until:null,recovered:0,treatmentDay:-1,rollDay:-1,complicated:false});
+    return base;
+}
+
+export function importProfile(profile, sourceDay, day) {
+    const p=normalize(profile), shift=day-sourceDay;
+    if(!Number.isFinite(shift)) throw Error('Некорректный день экспорта.');
+    for(const obs of [...Object.values(p.observations),...p.moodlets]) {obs.day+=shift;obs.until+=shift;}
+    for(const e of p.infectionExposures) {e.at+=shift;e.ready+=shift;e.until+=shift;}
+    for(const sample of p.measurements) sample.day+=shift;
+    p.ageDay+=shift;
+    p.cycle.startDay+=shift;
+    p.pregnancy.atDay+=shift;
+    if(p.pregnancy.pending) {p.pregnancy.pending.at+=shift;p.pregnancy.pending.resolve+=shift;}
+    if(p.pregnancy.lastExposure!==null) p.pregnancy.lastExposure+=shift;
+    for(const injury of p.injuries) injury.start+=shift;
+    const days=Math.floor(day)-Math.floor(sourceDay);
+    for(const r of p.rules) {
+        r.onset+=shift;
+        if(r.until!==null) r.until+=shift;
+        if(r.recovered) r.recovered+=shift;
+        // -1 means never treated. An earlier treatment still prevents an untreated complication.
+        if(r.treatmentDay>=0) r.treatmentDay=Math.max(-.5,r.treatmentDay+days);
+        if(r.rollDay>=0) r.rollDay=Math.max(-1,r.rollDay+days);
+    }
+    for(const key of Object.keys(p.factors)) p.factors[key]+=shift;
     return p;
 }
 export function ruleFrom(kind, id) { return normalize({ rules: [{ kind, id, ...RULES[kind], enabled: true }] }).rules[0]; }
@@ -132,7 +169,7 @@ export function advance(world, to, options = {}) {
                 if (r.active) {
                     if (r.until === null || r.until > to) break;
                     cursor = Math.max(cursor, r.until);
-                    if (options.manualIllness && world.manualIllness !== false && r.complication && !r.complicated && r.treatmentDay < 0 &&
+                    if (options.manualIllness && world.manualIllness !== false && r.complication && !r.complicated && r.treatmentDay === -1 &&
                         randomAt(`${world.seed}:${who}:${r.id}:${r.episode}:complication`) < r.complicationChance / 100) {
                         r.complicated = true; r.until = cursor + 2;
                         world.day = cursor; log(world, who, `${r.name}: ${r.complication}`, {rule:r.id});
@@ -213,6 +250,13 @@ export function applyEvent(world, event, options = {}, source = 'manual') {
         p.measurements = p.measurements.slice(-365);
         applyEvent(world, {type:'status', who:event.who, field:'temperature', text:String(temperature)}, options, source);
         log(world, event.who, 'Замер показателей', {sample:{...p.measurements.at(-1)}});
+    }
+    if (event.type === 'magic' && event.quote && Object.hasOwn(MAGIC_STATES,event.code)) {
+        const active=p.magic.includes(event.code);
+        if (event.action==='start' && !active) p.magic.push(event.code);
+        else if (event.action==='resolved' && active) p.magic=p.magic.filter(code=>code!==event.code);
+        else return;
+        log(world,event.who,MAGIC_STATES[event.code]+(active?' · снято':''));
     }
     if (event.type === 'status' && ['physical','mental','temperature'].includes(event.field)) {
         const text = medicalStatus(event.field,event.code || event.text);
@@ -371,12 +415,12 @@ export function replay(record, messages, options = {}) {
         if (priorManualIndex >= index) options.manualIllness=true;
         const ignored = msg.skip || ignoredIds.has(id);
         if (msg.user && !msg.system) previousUserText = msg.text;
+        const marker=!ignored && !msg.user && (options.autoEvents || options.autoTime!==false) ? parseMarker(msg.text) : null;
         if (!ignored && options.autoEvents && options.names && !msg.system) {
-            for (const event of sceneStatuses(msg.text.split('<!--QH:')[0], options.names, msg.speaker)) applyEvent(world,{...event,moodlet:parseMarker(msg.text)?.version>=4 || !!world.profiles[event.who]?.moodlets.length},options,id);
+            for (const event of sceneStatuses(msg.text.split('<!--QH:')[0], options.names, msg.speaker)) applyEvent(world,{...event,moodlet:marker?.version>=4 || !!world.profiles[event.who]?.moodlets.length},options,id);
         }
         if (!ignored && options.autoTime !== false && msg.user) { const days = userSkip(msg.text); if (days) advance(world, world.day + days, options); }
         if (!ignored && !msg.user && (options.autoTime !== false || options.autoEvents)) {
-            const marker = parseMarker(msg.text);
             if (marker) {
                 const narrative = msg.text.slice(0, msg.text.lastIndexOf('<!--QH:'));
                 const cited = quote => !!quote && (narrative.includes(quote) || previousUserText.includes(quote));
@@ -385,7 +429,7 @@ export function replay(record, messages, options = {}) {
                 const initialDay = world.day;
                 if (options.autoTime !== false && marker.day - world.day > 3650) world.warnings.push('Пропущена отметка времени: скачок больше 3650 дней.');
                 if (options.autoEvents) marker.events.forEach((e, n) => {
-                    if (!['factor', 'injury', 'healed', 'exposure', 'condition', 'fact', 'status', 'fetal','gestation','recovery'].includes(e?.type)) return;
+                    if (!['factor', 'injury', 'healed', 'exposure', 'condition', 'fact', 'status', 'fetal','gestation','recovery','magic'].includes(e?.type)) return;
                     const quote = str(e.quote, 500).trim();
                     if (validClock) advance(world, clamp(e.at, world.day, marker.day, marker.day), options);
                     if (e.type === 'condition' || e.type === 'fact') {

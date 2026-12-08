@@ -3,7 +3,7 @@
  overview:'<path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/>',
  dossier:'<circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2Z"/>',
  history:'<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-5v6l4 2"/>',
- settings:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+ settings:'<path d="m9 3 .6-1h4.8l.6 2 2 .9 2-.5 2.3 4-1.4 1.5v2.3l1.4 1.6-2.3 4-2-.5-2 .9-.6 2h-4.8l-.6-2-2-.9-2 .5-2.3-4 1.4-1.6v-2.3L2.7 8.4l2.3-4 2 .5 2-.9Z"/><circle cx="12" cy="11.5" r="3.2"/>',
  body:'<path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6Z"/>',
  symptoms:'<circle cx="12" cy="12" r="6"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3m0-14-3 3M8 16l-3 3m5-9h1m3 2h1m-4 3h1"/>',
  illness:'<path d="m5 11 6-6a5.5 5.5 0 0 1 8 8l-6 6a5.5 5.5 0 0 1-8-8Z"/><path d="m8 8 8 8"/>',

@@ -1,4 +1,5 @@
 // All durations and recovery coefficients below are roleplay parameters.
+export const MAGIC_STATES = {enchanted:'Чары', curse:'Порча', hex:'Проклятие'};
 export const MOOD_DEFAULTS = {
  'Усталость':12,'Слабость':12,'Тошнота':6,'Головная боль':8,'Головокружение':3,
  'Боль':12,'Жар':8,'Озноб':6,'Одышка':2,'Спазмы':6,'Зуд':8,'Бессонница':12,
@@ -88,6 +89,7 @@ export function moodletsAt(p,day) {
     }
     if(Object.hasOwn(MOOD_DEFAULTS,obs.text) && (obs.origin==='manual' || !active.some(m=>m.field===field && m.text===obs.text))) add(obs.text,field,obs.origin==='manual'?2:observedIntensity(obs,day),obs.origin==='manual'?'Ручная правка':obs.cause || 'Наблюдение в сцене',observationUntil(obs));
  }
+ for(const code of p.magic || []) add(MAGIC_STATES[code],'magic',2,'Событие РП',null);
  const merged=new Map();
  for(const m of result) {
     const key=m.field+':'+m.label, existing=merged.get(key);
